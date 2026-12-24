@@ -977,7 +977,7 @@ static int run_raw_syn_engine(std::vector<sqlite3 *> &shards,
   snprintf(filt, sizeof(filt),
            "tcp and dst host %s and dst port %u and (tcp[13] & 0x12) = 0x12",
            myip, (unsigned)src_port);
-  set_pcap_filter(rnfo.ii.devfullname, pd, filt);
+  set_pcap_filter(rnfo.ii.devfullname, pd, "%s", filt);
 
   uint64_t secret = seed * 0xD6E8FEB86659FD93ULL + 0xA0761D6478BD642FULL;
   uint32_t src_ip_host = ntohl(src_in.s_addr);

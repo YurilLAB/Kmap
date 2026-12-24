@@ -915,7 +915,7 @@ void begin_sniffer(UltraScanInfo *USI, std::vector<Target *> &Targets) {
   }
   if (o.debugging)
     log_write(LOG_PLAIN, "Packet capture filter (device %s): %s\n", Targets[0]->deviceFullName(), pcap_filter.c_str());
-  set_pcap_filter(Targets[0]->deviceFullName(), USI->pd, pcap_filter.c_str());
+  set_pcap_filter(Targets[0]->deviceFullName(), USI->pd, "%s", pcap_filter.c_str());
   /* pcap_setnonblock(USI->pd, 1, NULL); */
   return;
 }

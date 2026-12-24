@@ -627,7 +627,7 @@ static void initialize_idleproxy(struct idle_proxy_info *proxy, char *proxyName,
 
   /* libpcap doesn't find the source port in IPv6 if there is an extension header. So we check for this later in the tcp header.  */
   Snprintf(filter, sizeof(filter), "tcp and src host %s and dst host %s", p, q);
-  set_pcap_filter(proxy->host.deviceFullName(), proxy->pd,  filter);
+  set_pcap_filter(proxy->host.deviceFullName(), proxy->pd, "%s", filter);
   if (o.debugging)
     log_write(LOG_STDOUT, "Packet capture filter (device %s): %s\n", proxy->host.deviceFullName(), filter);
   /* Windows nonsense -- I am not sure why this is needed, but I should

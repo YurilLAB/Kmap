@@ -336,7 +336,7 @@ int ProbeMode::start(){
         #endif
 
         rc = nsock_pcap_open(nsp, pcap_nsi, pcapdev, 8192,
-                             (o.spoofSource()) ? 1 : 0, filterstring);
+                             (o.spoofSource()) ? 1 : 0, "%s", filterstring);
         if (rc)
             nping_fatal(QT_3, "Error opening capture device %s\n", o.getDevice());
         nping_print(DBG_2,"Pcap device %s open successfully", o.getDevice());

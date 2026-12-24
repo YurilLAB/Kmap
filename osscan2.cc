@@ -427,7 +427,7 @@ static void begin_sniffer(HostOsScan *HOS, std::vector<Target *> &Targets) {
     /* Compile and apply the filter to the pcap descriptor */
     if (o.debugging)
       log_write(LOG_PLAIN, "Packet capture filter (device %s): %s\n", Targets[0]->deviceFullName(), pcap_filter);
-    set_pcap_filter(Targets[0]->deviceFullName(), HOS->pd, pcap_filter);
+    set_pcap_filter(Targets[0]->deviceFullName(), HOS->pd, "%s", pcap_filter);
   }
 
   return;

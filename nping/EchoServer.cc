@@ -1401,7 +1401,7 @@ int EchoServer::start() {
   nping_print(DBG_2,"Opening pcap device %s", o.getDevice());
   Strncpy(pcapdev, o.getDevice(), sizeof(pcapdev));
   rc = nsock_pcap_open(nsp, pcap_nsi, pcapdev, MAX_ECHOED_PACKET_LEN, 1,
-                       ProbeMode::getBPFFilterString());
+                       "%s", ProbeMode::getBPFFilterString());
   if (rc)
     nping_fatal(QT_3, "Error opening capture device %s\n", o.getDevice());
   else

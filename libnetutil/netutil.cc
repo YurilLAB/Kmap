@@ -4714,7 +4714,7 @@ bool doND(const char *dev, const u8 *srcmac,
   Snprintf(filterstr, 256, "ether dst %02X%02X%02X%02X%02X%02X and icmp6 and ip6[6:1] = %u and ip6[40:1] = %u",
            srcmac[0], srcmac[1], srcmac[2], srcmac[3], srcmac[4], srcmac[5],
 	   IPPROTO_ICMPV6, ICMPV6_NEIGHBOR_ADVERTISEMENT);
-  set_pcap_filter(dev, pd, filterstr);
+  set_pcap_filter(dev, pd, "%s", filterstr);
 
   /* Prepare probe and sending stuff */
   ethsd = eth_open_cached(dev);
@@ -4812,7 +4812,7 @@ bool doArp(const char *dev, const u8 *srcmac,
     netutil_fatal("my_pcap_open_live(%s, 50, 1, 25) failed three times.", dev);
   Snprintf(filterstr, 256, "arp and arp[18:4] = 0x%02X%02X%02X%02X and arp[22:2] = 0x%02X%02X",
            srcmac[0], srcmac[1], srcmac[2], srcmac[3], srcmac[4], srcmac[5]);
-  set_pcap_filter(dev, pd, filterstr);
+  set_pcap_filter(dev, pd, "%s", filterstr);
 
   /* Prepare probe and sending stuff */
   ethsd = eth_open_cached(dev);

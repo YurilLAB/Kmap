@@ -343,7 +343,7 @@ int FPNetworkControl::setup_sniffer(const char *iface, const char *bpf_filter) {
 #endif
 
   /* Obtain a pcap descriptor */
-  rc = nsock_pcap_open(this->nsp, this->pcap_nsi, pcapdev, 8192, 0, bpf_filter);
+  rc = nsock_pcap_open(this->nsp, this->pcap_nsi, pcapdev, 8192, 0, "%s", bpf_filter);
   if (rc)
     fatal("Error opening capture device %s\n", pcapdev);
 

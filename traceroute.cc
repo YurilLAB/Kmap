@@ -843,7 +843,7 @@ TracerouteState::TracerouteState(std::vector<Target *> &targets) {
   n = Snprintf(pcap_filter, sizeof(pcap_filter), "(ip or ip6) and dst host %s",
     ss_to_string(targets[0]->SourceSockAddr()));
   assert(n < (int) sizeof(pcap_filter));
-  set_pcap_filter(targets[0]->deviceFullName(), pd, pcap_filter);
+  set_pcap_filter(targets[0]->deviceFullName(), pd, "%s", pcap_filter);
  if (o.debugging)
    log_write(LOG_STDOUT, "Packet capture filter (device %s): %s\n", targets[0]->deviceFullName(), pcap_filter);
   for (it = targets.begin(); it != targets.end(); it++) {

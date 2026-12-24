@@ -1056,7 +1056,7 @@ static int l_pcap_open (lua_State *L)
 
   nu->nsiod = nsock_iod_new(nsp, nu);
   rc = nsock_pcap_open(nsp, nu->nsiod, lua_tostring(L, 6), snaplen,
-      lua_toboolean(L, 4), bpf);
+      lua_toboolean(L, 4), "%s", bpf);
   if (rc) {
     nsock_iod_delete(nu->nsiod, NSOCK_PENDING_ERROR);
     nu->nsiod = NULL;
