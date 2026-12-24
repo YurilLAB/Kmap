@@ -9,6 +9,7 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import time
@@ -248,6 +249,25 @@ def main():
                 "search file export differs from stdout JSON")
 
     case("search-json-utf8-export", search_json)
+    # The watchlist's database is searched too. A port in both stores is one hit,
+    # from the newest record, and dropping the older one must not use up the limit.
+    watchlist_data = runner.artifacts / "search-watchlist"
+    fixture(watchlist_data, [dict(ip=f"192.0.2.{n}", port=80, service="http") for n in range(1, 5)])
+    shutil.copyfile(watchlist_data / "shard_024.db", watchlist_data / "watchlist.db")
+    with closing(sqlite3.connect(watchlist_data / "watchlist.db")) as db:
+        db.execute("DELETE FROM hosts WHERE ip NOT IN ('192.0.2.1','192.0.2.2')")
+        db.execute("UPDATE hosts SET last_seen=last_seen+100, web_title='newest'")
+        db.execute("UPDATE hosts SET service='ssh' WHERE ip='192.0.2.2'")
+        db.commit()
+
+    def search_watchlist():
+        hits = {row["ip"]: row["web_title"] for row in search("search-watchlist", watchlist_data)}
+        require(sorted(hits) == ["192.0.2.1", "192.0.2.3", "192.0.2.4"] and hits["192.0.2.1"] == "newest",
+                f"search did not use the newest record of each port: {hits}")
+        limited = search("search-watchlist-limit", watchlist_data, options=["--search-limit", "3"])
+        require(len(limited) == 3, f"superseded records used up the limit: {limited}")
+
+    case("search-watchlist", search_watchlist)
     case("search-missing-directory", lambda: search("search-missing", runner.artifacts / "missing", error=True))
     bad_search_data = runner.artifacts / "search-corrupt"
     bad_search_data.mkdir()

@@ -297,13 +297,13 @@ assets on a schedule.
 
 ### The diff report
 
-Each run writes two dated files into `<findings-dir>/watchlist/` (default
-`Findings/watchlist/`):
+Each run writes two files into `<findings-dir>/watchlist/` (default
+`Findings/watchlist/`), named after the local time of the report:
 
 | File | Contents |
 |------|----------|
-| `diff_YYYY-MM-DD.txt` | What changed since the previous run |
-| `full_YYYY-MM-DD.txt` | Full enriched snapshot of every tracked host |
+| `diff_YYYY-MM-DD_HHMMSS.txt` | What changed since the previous run |
+| `full_YYYY-MM-DD_HHMMSS.txt` | Full enriched snapshot of every tracked host |
 
 The diff flags three kinds of change, keyed by `ip:port`:
 

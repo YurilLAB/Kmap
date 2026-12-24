@@ -33,6 +33,7 @@
 
 #include <cstdarg>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -351,7 +352,7 @@ static int run_watchlist(const char *targets_file, const char *data_dir,
             (int)targets.size(), targets_file);
 
   /* Open watchlist database */
-  std::string wl_path = std::string(data_dir) + "/watchlist.db";
+  std::string wl_path = net_watchlist_path(data_dir);
   sqlite3 *wl_db = net_db_open(wl_path);
   if (!wl_db) {
     scan_log("ERROR", "cannot open watchlist DB at %s", wl_path.c_str());
@@ -1270,8 +1271,9 @@ static int run_watchlist(const char *targets_file, const char *data_dir,
            std::binary_search(targets.begin(), targets.end(), ip_to_u32(ip.c_str()));
   };
 
-  /* Write diff report */
-  char datebuf[32];
+  /* Write diff report.  Its name carries the time, and "x" refuses a file that
+     exists, so a later run on the same day never replaces an earlier report. */
+  char datebuf[32], stampbuf[32];
   {
     time_t now = time(nullptr);
     struct tm tm_buf{};
@@ -1280,11 +1282,19 @@ static int run_watchlist(const char *targets_file, const char *data_dir,
 #else
     if (!localtime_r(&now, &tm_buf)) tm_buf = {};
 #endif
-    strftime(datebuf, sizeof(datebuf), "%Y-%m-%d", &tm_buf);
+    strftime(datebuf, sizeof(datebuf), "%Y-%m-%d %H:%M:%S", &tm_buf);
+    strftime(stampbuf, sizeof(stampbuf), "%Y-%m-%d_%H%M%S", &tm_buf);
   }
 
-  std::string diff_path = wl_dir + "/diff_" + datebuf + ".txt";
-  FILE *diff_fp = fopen(diff_path.c_str(), "w");
+  std::string report_name = stampbuf;
+  std::string diff_path = wl_dir + "/diff_" + report_name + ".txt";
+  FILE *diff_fp = fopen(diff_path.c_str(), "wx");
+  for (int n = 2; !diff_fp && errno == EEXIST && n < 100; n++) {
+    /* "_02" sorts after the plain name, so listings stay in run order. */
+    report_name = std::string(stampbuf) + (n < 10 ? "_0" : "_") + std::to_string(n);
+    diff_path = wl_dir + "/diff_" + report_name + ".txt";
+    diff_fp = fopen(diff_path.c_str(), "wx");
+  }
   if (!diff_fp) {
     scan_log("ERROR", "cannot create diff report %s (errno=%d)",
              diff_path.c_str(), errno);
@@ -1405,7 +1415,7 @@ static int run_watchlist(const char *targets_file, const char *data_dir,
    * direct SELECT so the column-to-field mapping lives in one place
    * (net_db.cc), keeping this section invariant to future schema
    * additions. */
-  std::string full_path = wl_dir + "/full_" + datebuf + ".txt";
+  std::string full_path = wl_dir + "/full_" + report_name + ".txt";
   FILE *full_fp = fopen(full_path.c_str(), "w");
   if (!full_fp) {
     scan_log("ERROR", "cannot create full report %s (errno=%d)",
@@ -1594,7 +1604,7 @@ static int run_watchlist(const char *targets_file, const char *data_dir,
   /* Post-scan summary -- the easy-to-find pointer block.  Operators
    * scrolling through hundreds of probe lines should land on this and
    * know exactly where to look next without rummaging in kmap-data/. */
-  std::string db_path_disp = std::string(data_dir) + "/watchlist.db";
+  std::string db_path_disp = net_watchlist_path(data_dir);
   log_write(LOG_STDOUT, "\n");
   log_write(LOG_STDOUT, "================================================================================\n");
   log_write(LOG_STDOUT, "  SCAN %s -- watchlist mode\n",
@@ -2396,9 +2406,9 @@ int run_entity_graph_cli() {
 /* -----------------------------------------------------------------------
  * Full-text / faceted search (--search)
  *
- * Runs an FTS5 MATCH query (net_db_search_fts) across every shard, merges the
- * hits by bm25 rank, and emits the top matches.  Lets an operator do
- * Shodan/Censys-style free-text + faceted queries over the catalog, e.g.
+ * Runs an FTS5 MATCH query (net_db_search_fts) across every shard and the
+ * watchlist's database, merges the hits by bm25 rank, and emits the top
+ * matches.  Lets an operator do Shodan/Censys-style free-text + faceted queries over the catalog, e.g.
  *   kmap --search 'service:nginx country:US cloudflare'
  *   kmap --search '"apache httpd" NOT country:CN' --search-format json
  * which the structured --net-query LIKE filters cannot express.
@@ -2435,25 +2445,61 @@ int run_search_cli() {
   std::vector<NetSearchHit> all;
   std::string err;
   bool failed = false;
-  for (int sh = 0; sh < NET_SHARD_COUNT; sh++) {
-    std::string sp = net_shard_path(data_dir, sh);
-    FILE *t = fopen(sp.c_str(), "r");
+  /* Opens a store that exists; a missing one is empty, not an error. */
+  auto open_store = [&](const std::string &path) -> sqlite3 * {
+    FILE *t = fopen(path.c_str(), "r");
     if (!t) {
       if (errno != ENOENT) {
-        fprintf(stderr, "search: ERROR: cannot read %s: %s\n", sp.c_str(), strerror(errno));
+        fprintf(stderr, "search: ERROR: cannot read %s: %s\n", path.c_str(), strerror(errno));
         failed = true;
       }
-      continue;
+      return nullptr;
     }
     fclose(t);
-    sqlite3 *db = net_db_open(sp.c_str());
-    if (!db) { failed = true; continue; }
+    sqlite3 *db = net_db_open(path);
+    if (!db) failed = true;
+    return db;
+  };
+  auto search_store = [&](sqlite3 *db, int max_hits) {
     std::string e2;
-    std::vector<NetSearchHit> hits = net_db_search_fts(db, o.search_query, limit, &e2);
-    net_db_close(db);
+    std::vector<NetSearchHit> hits = net_db_search_fts(db, o.search_query, max_hits, &e2);
     if (!e2.empty() && err.empty()) err = e2;
-    for (auto &h : hits) all.push_back(std::move(h));
+    return hits;
+  };
+
+  /* A port in both a shard and the watchlist is one hit, from the record that
+     was seen last.  At most one shard hit per watchlist row can be dropped for
+     that, so asking each shard for that many more keeps the limit exact. */
+  sqlite3 *watchlist_db = open_store(net_watchlist_path(data_dir));
+  std::vector<NetSearchHit> watchlist_hits;
+  int shard_limit = limit;
+  if (watchlist_db) {
+    const int64_t rows = net_db_count(watchlist_db);
+    if (rows < 0) failed = true;
+    const int extra = static_cast<int>(std::min<int64_t>(std::max<int64_t>(rows, 0), INT_MAX - limit));
+    shard_limit = limit + extra;
+    watchlist_hits = search_store(watchlist_db, INT_MAX);
   }
+  {
+    NetLastSeen watchlist_seen(watchlist_db);
+    for (int sh = 0; sh < NET_SHARD_COUNT; sh++) {
+      sqlite3 *db = open_store(net_shard_path(data_dir, sh));
+      {
+        NetLastSeen shard_seen(db);
+        if (db)
+          for (auto &h : search_store(db, shard_limit))
+            if (watchlist_seen(h.ip, h.port) <= shard_seen(h.ip, h.port)) all.push_back(std::move(h));
+        for (auto &h : watchlist_hits)
+          if (net_shard_index(ip_to_u32(h.ip.c_str())) == sh &&
+              shard_seen(h.ip, h.port) < watchlist_seen(h.ip, h.port))
+            all.push_back(std::move(h));
+        if (shard_seen.failed()) failed = true;
+      }
+      if (db) net_db_close(db);
+    }
+    if (watchlist_seen.failed()) failed = true;
+  }
+  if (watchlist_db) net_db_close(watchlist_db);
   /* A failed shard must not look like a complete successful search, even
      when another shard supplied matches. Do not replace an export with
      partial results after a storage or query error. */

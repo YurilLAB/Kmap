@@ -1,8 +1,8 @@
 /*
  * net_query.h -- Query engine for Kmap net-scan data.
  *
- * Searches across all shard databases by port, service, CVE, CVSS score,
- * web title, web server, or IP range.  Supports count-only mode and
+ * Searches all shard databases and watchlist.db by port, service, CVE,
+ * CVSS score, web title, web server, or IP range.  Supports count-only mode and
  * file export.
  */
 
@@ -10,8 +10,9 @@
 #define NET_QUERY_H
 #include <cstdint>
 
-/* Run a query across net-scan shard databases.
- *   data_dir    — directory containing shard_NNN.db files
+/* Run a query across the net-scan shards and the watchlist's database.  A port
+ * that both hold is reported once, from the record that was seen last.
+ *   data_dir    — directory containing shard_NNN.db files and watchlist.db
  *   port        — filter by port number (0 = no filter)
  *   service     — filter by service name substring (NULL = no filter)
  *   cve         - literal CVE ID fragment, case-insensitive (NULL = no filter)

@@ -96,6 +96,10 @@ std::string net_shard_path(const char *data_dir, int shard_idx) {
   return std::string(data_dir) + suffix;
 }
 
+std::string net_watchlist_path(const char *data_dir) {
+  return std::string(data_dir) + "/watchlist.db";
+}
+
 bool net_db_validate_path(const std::string &path, std::string *error) {
   if (error) error->clear();
   auto fail = [&](const std::string &message) {
@@ -1011,6 +1015,25 @@ std::vector<NetHost> net_db_get_host(sqlite3 *db, const char *ip, std::string *e
     hosts.clear();
   }
   return hosts;
+}
+
+NetLastSeen::NetLastSeen(sqlite3 *db) {
+  if (db && sqlite3_prepare_v2(db, "SELECT last_seen FROM hosts WHERE ip=? AND port=?;",
+                               -1, &stmt_, nullptr) != SQLITE_OK)
+    failed_ = true;
+}
+
+NetLastSeen::~NetLastSeen() { sqlite3_finalize(stmt_); }
+
+int64_t NetLastSeen::operator()(const std::string &ip, int port) {
+  if (!stmt_) return -1;
+  sqlite3_bind_text(stmt_, 1, ip.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(stmt_, 2, port);
+  const int rc = sqlite3_step(stmt_);
+  const int64_t seen = rc == SQLITE_ROW ? sqlite3_column_int64(stmt_, 0) : -1;
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) failed_ = true;
+  sqlite3_reset(stmt_);
+  return seen;
 }
 
 std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,

@@ -12,8 +12,9 @@ rescan/history semantics. For the `--net-query` CLI see
 Hosts are spread across **32 shard databases**, `shard_000.db` … `shard_031.db`,
 keyed by the **top 5 bits of the IP** (`shard = ip >> 27`). Sharding keeps each
 file small enough to stay fast on a desktop SSD and lets enrichment work shards
-in parallel. `--net-query` reads across all shards transparently; to poke at one
-directly:
+in parallel. `--watchlist` keeps its targets in one more database with the same
+schema, `watchlist.db`. `--net-query` and `--search` read the shards and the
+watchlist transparently; to poke at one directly:
 
 ```sh
 sqlite3 kmap-data/shard_000.db ".schema hosts"

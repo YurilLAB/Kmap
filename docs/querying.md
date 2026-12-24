@@ -111,11 +111,13 @@ Text output appends them in `[brackets]`; JSON adds a `"tags":[...]` array.
 
 ## How the data gets there
 
-`--net-query` reads the same sharded store that the scanners write:
+`--net-query` and `--search` read the stores that the scanners write. A port
+found by both kinds of scan is listed once, from the record that was seen last:
 
 - `--net-scan <targets>` — discover + enrich + persist (see
   [`performance.md`](performance.md) for the resource modes).
-- `--watchlist <file>` — bounded re-scan of a fixed IP list; the hosts table
+- `--watchlist <file>` — bounded re-scan of a fixed IP list, kept in
+  `watchlist.db` beside the shards; the hosts table
   is **cumulative**, so re-runs update `last_seen`/`scan_count` and snapshot
   prior CVE/service state for diffing rather than overwriting history.
 

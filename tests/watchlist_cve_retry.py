@@ -55,14 +55,13 @@ def run(name,data,findings,expected_code):
     return folder,command
 
 def report_text(folder,findings):
-    # Read this invocation's announced file, even when a previous invocation
-    # wrote a report on the other side of midnight.
+    # Read this invocation's announced file: every run writes its own.
     stdout=(folder/'stdout.log').read_text(encoding='utf-8',errors='replace')
     names=re.findall(r'^\s*Full report: (.+)$',stdout,re.MULTILINE)
     assert len(names)==1, ('expected one published full report',names)
     path=Path(names[0].strip()).resolve()
     assert path.parent==(findings/'watchlist').resolve()
-    assert re.fullmatch(r'full_\d{4}-\d{2}-\d{2}\.txt',path.name)
+    assert re.fullmatch(r'full_\d{4}-\d{2}-\d{2}_\d{6}(_\d{2})?\.txt',path.name)
     return path.read_text(encoding='utf-8')
 try:
     endpoint=helper.Endpoint('cve-report-fixture');endpoint.start()
@@ -90,9 +89,11 @@ try:
         # Let the actual diff open successfully, then fail actual full-report
         # creation. No completed baseline is allowed to advance on failure.
         bad=out/(name+'-bad-findings')
-        day=datetime.date.today()
-        for offset in (-1,0,1):
-            full_name='full_'+(day+datetime.timedelta(days=offset)).isoformat()+'.txt'
+        # Reports are named after the second they are written, so block every
+        # name this run can choose.
+        now=datetime.datetime.now()
+        for offset in range(-1,20):
+            full_name=(now+datetime.timedelta(seconds=offset)).strftime('full_%Y-%m-%d_%H%M%S.txt')
             (bad/'watchlist'/full_name).mkdir(parents=True)
         before=db_values();run(name+'-failed-publication',data,bad,1);assert db_values()['completed']==before['completed']
         good=out/(name+'-findings');folder,command=run(name+'-retry',data,good,0)

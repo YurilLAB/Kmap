@@ -30,6 +30,10 @@ int net_shard_index(uint32_t ip);
    e.g. "kmap-data/shard_007.db" */
 std::string net_shard_path(const char *data_dir, int shard_idx);
 
+/* Return the database that --watchlist scans write to.  It has the schema of a
+   shard but holds its targets whatever their address. */
+std::string net_watchlist_path(const char *data_dir);
+
 /* Check SQLite's resolved filename and journal-path limits without opening or
    creating a database. Also accepts SQLite's temporary/in-memory filenames.
    On failure, optionally return a diagnostic in error. */
@@ -232,6 +236,23 @@ struct NetSearchHit {
    sets *err (if non-null) to a short message. */
 std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
                                             int limit, std::string *err);
+
+/* Looks up when a store last saw ip:port, or -1 if it never did.  The same port
+   can be in a shard and in the watchlist's database; readers of both show the
+   record that was seen last.  A null db is an empty store.  Destroy this before
+   closing db. */
+class NetLastSeen {
+public:
+  explicit NetLastSeen(sqlite3 *db);
+  ~NetLastSeen();
+  NetLastSeen(const NetLastSeen &) = delete;
+  NetLastSeen &operator=(const NetLastSeen &) = delete;
+  int64_t operator()(const std::string &ip, int port);
+  bool failed() const { return failed_; }
+private:
+  sqlite3_stmt *stmt_ = nullptr;
+  bool failed_ = false;
+};
 
 /* Count total rows in the hosts table; -1 on prepare or execution failure. */
 int64_t net_db_count(sqlite3 *db);

@@ -1,9 +1,9 @@
 /*
  * net_query.cc -- Query engine for Kmap net-scan data.
  *
- * Searches across all (or targeted) shard databases using SQL WHERE
- * clauses built from the provided filters.  Supports filtering by port,
- * service, CVE ID, CVSS score, web title, web server header, IP range,
+ * Searches all (or targeted) shard databases and the watchlist's database
+ * using SQL WHERE clauses built from the provided filters.  Supports
+ * filtering by port, service, CVE ID, CVSS score, web title, web server header, IP range,
  * ASN, country code, and a derived device-class tag (web/ssh/router/iot/...).
  * Output is either human-readable text or a JSON array; both modes also
  * support count-only and writing to a file.
@@ -28,6 +28,8 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -660,7 +662,7 @@ int run_net_query(const char *data_dir,
   std::string sql =
     "SELECT ip, port, proto, service, version, cves, "
     "       asn, as_name, country, hostname, web_title, web_server, cpe, "
-    "       cloud_provider, tls_self_signed "
+    "       cloud_provider, tls_self_signed, last_seen "
     "FROM hosts WHERE " + filter.where_clause;
   /* Deliberately no SQL "ORDER BY ip": hosts.ip is dotted-quad TEXT, so it would
      sort lexicographically ("10.0.0.1" < "2.2.2.2" < "9.9.9.9"). Each shard's
@@ -697,10 +699,8 @@ int run_net_query(const char *data_dir,
   if (emit_json && !count_only) emit_raw("[");
   bool json_first = true;
 
-  for (int shard_idx : shard_indices) {
-    std::string db_path = net_shard_path(data_dir, shard_idx);
-
-    /* Check if shard file exists before trying to open */
+  /* Opens a store that exists; a missing one is empty, not an error. */
+  auto open_store = [&](const std::string &db_path) -> sqlite3 * {
     FILE *test = fopen(db_path.c_str(), "r");
     if (!test) {
       if (errno != ENOENT) {
@@ -708,7 +708,7 @@ int run_net_query(const char *data_dir,
                   db_path.c_str(), strerror(errno));
         failed = true;
       }
-      continue;
+      return nullptr;
     }
     fclose(test);
 
@@ -718,10 +718,21 @@ int run_net_query(const char *data_dir,
         "net-query: WARNING: cannot open %s -- skipping.\n",
         db_path.c_str());
       failed = true;
-      continue;
     }
-    shards_searched++;
+    return db;
+  };
 
+  struct EmitRow {
+    uint32_t ipnum;
+    int port;
+    int64_t last_seen;
+    std::string ip;
+    std::string payload;
+  };
+
+  /* Passes every row of a store that survives the filters to on_row. */
+  auto read_store = [&](sqlite3 *db, const std::string &db_path,
+                        const std::function<void(EmitRow &&)> &on_row) {
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr)
         != SQLITE_OK) {
@@ -729,19 +740,10 @@ int run_net_query(const char *data_dir,
         "net-query: WARNING: query failed on %s: %s\n",
         db_path.c_str(), sqlite3_errmsg(db));
       failed = true;
-      net_db_close(db);
-      continue;
+      return;
     }
 
     bind_filter(stmt, filter);
-
-    /* Buffer this shard's surviving rows, then emit in NUMERIC ip order (the DB
-       cannot, since ip is TEXT). Per-shard bound, same as net_report.cc;
-       count_only never buffers. Shards are walked in ascending index order and
-       the index is the top 5 IP bits, so cross-shard order is already numeric --
-       only within-shard order needed fixing. */
-    struct EmitRow { uint32_t ipnum; int port; std::string payload; };
-    std::vector<EmitRow> shard_rows;
 
     int step_result;
     while ((step_result = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -771,18 +773,17 @@ int run_net_query(const char *data_dir,
       std::string row_cloud   = col_str(13);
       int row_tls_self_signed = (sqlite3_column_type(stmt, 14) == SQLITE_NULL)
                                   ? -1 : sqlite3_column_int(stmt, 14);
+      const int64_t  row_seen = sqlite3_column_int64(stmt, 15);
+      const uint32_t row_num  = ip_to_u32(row_ip.c_str());
 
       /* Post-process: IP range filtering (exact CIDR check) */
-      if (has_cidr) {
-        uint32_t ip_num = ip_to_u32(row_ip.c_str());
-        if (!ip_in_cidr(ip_num, cidr)) continue;
-      }
+      if (has_cidr && !ip_in_cidr(row_num, cidr)) continue;
 
       /* SQL and CIDR predicates already ran. Plain counts only need the
        * optional device classifier, never CVE parsing, tags or row output. */
       if (count_without_metadata) {
         if (device_filter.empty() || classify_device(row_svc, row_port) == device_filter)
-          total_count++;
+          on_row({ row_num, row_port, row_seen, row_ip, "" });
         continue;
       }
 
@@ -825,18 +826,17 @@ int run_net_query(const char *data_dir,
           std::find(tags.begin(), tags.end(), tag_filter) == tags.end())
         continue;
 
-      total_count++;
-
+      std::string payload;
       if (!count_only) {
-        std::string payload = emit_json
+        payload = emit_json
           ? format_result_json(row_ip, row_port, row_proto, row_svc, row_ver,
                                row_cves, cves, row_asn, row_as_name, row_country,
                                row_host, row_wtitle, row_wsrv, row_cpe, row_cloud,
                                dev_class, tags)
           : format_result(row_ip, row_port, row_proto, row_svc, row_ver, cves,
                           tags);
-        shard_rows.push_back({ ip_to_u32(row_ip.c_str()), row_port, payload });
       }
+      on_row({ row_num, row_port, row_seen, row_ip, std::move(payload) });
     }
 
     if (step_result != SQLITE_DONE) {
@@ -845,9 +845,50 @@ int run_net_query(const char *data_dir,
       failed = true;
     }
     sqlite3_finalize(stmt);
-    net_db_close(db);
+  };
 
-    if (!count_only && !shard_rows.empty()) {
+  /* The watchlist is a bounded list of targets, so its rows are read once and
+     handed to the shard that covers their address. */
+  const std::string watchlist_path = net_watchlist_path(data_dir);
+  sqlite3 *watchlist_db = open_store(watchlist_path);
+  std::vector<EmitRow> watchlist_rows[NET_SHARD_COUNT];
+  if (watchlist_db)
+    read_store(watchlist_db, watchlist_path, [&](EmitRow &&row) {
+      watchlist_rows[net_shard_index(row.ipnum)].push_back(std::move(row));
+    });
+  const bool watchlist_searched = watchlist_db != nullptr;
+  auto watchlist_seen = std::make_unique<NetLastSeen>(watchlist_db);
+
+  for (int shard_idx : shard_indices) {
+    const std::string db_path = net_shard_path(data_dir, shard_idx);
+
+    /* Buffer this shard's surviving rows, then emit in NUMERIC ip order (the DB
+       cannot, since ip is TEXT). Per-shard bound, same as net_report.cc;
+       count_only never buffers. Shards are walked in ascending index order and
+       the index is the top 5 IP bits, so cross-shard order is already numeric --
+       only within-shard order needed fixing. */
+    std::vector<EmitRow> shard_rows;
+    auto keep = [&](EmitRow &&row) {
+      total_count++;
+      if (!count_only) shard_rows.push_back(std::move(row));
+    };
+
+    sqlite3 *db = open_store(db_path);
+    if (db) {
+      shards_searched++;
+      read_store(db, db_path, [&](EmitRow &&row) {
+        if ((*watchlist_seen)(row.ip, row.port) <= row.last_seen) keep(std::move(row));
+      });
+    }
+    {
+      NetLastSeen shard_seen(db);
+      for (EmitRow &row : watchlist_rows[shard_idx])
+        if (shard_seen(row.ip, row.port) < row.last_seen) keep(std::move(row));
+      if (shard_seen.failed()) failed = true;
+    }
+    if (db) net_db_close(db);
+
+    if (!shard_rows.empty()) {
       std::sort(shard_rows.begin(), shard_rows.end(),
                 [](const EmitRow &a, const EmitRow &b) {
                   return a.ipnum != b.ipnum ? a.ipnum < b.ipnum : a.port < b.port;
@@ -863,6 +904,9 @@ int run_net_query(const char *data_dir,
       }
     }
   }
+  if (watchlist_seen->failed()) failed = true;
+  watchlist_seen.reset();
+  if (watchlist_db) net_db_close(watchlist_db);
 
   /* Output final results */
   if (count_only) {
@@ -889,8 +933,9 @@ int run_net_query(const char *data_dir,
      output, or JSON written to a file via out_fp -- stdout is not carrying the
      data and the summary belongs there as before. */
   log_write(diag_dest,
-    "net-query: %s result(s) from %d shard(s)\n",
-    format_count(total_count).c_str(), shards_searched);
+    "net-query: %s result(s) from %d shard(s)%s\n",
+    format_count(total_count).c_str(), shards_searched,
+    watchlist_searched ? " and the watchlist" : "");
 
   if (own_fp && out_fp && fclose(out_fp) != 0) {
     log_write(diag_dest, "net-query: ERROR: output file could not be flushed\n");

@@ -36,6 +36,16 @@ TITLE = 'Café 東京 "quoted"\nsecond line'
 CVES = [{"id": "CVE-2000-0001", "cvss": 7.5, "severity": "HIGH", "desc": "benign fixture"}]
 
 
+def write_store(path, rows):
+    """Write (ip, port, service, last_seen) rows to one database."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(LEGACY_SCHEMA)
+        db.executemany("INSERT INTO hosts(ip,port,service,cves,first_seen,last_seen,enriched) "
+                       "VALUES(?,?,?,'[]',100,?,1)", rows)
+        db.commit()
+
+
 def make_fixture(directory, rows):
     directory.mkdir(parents=True)
     shards = {}
@@ -167,6 +177,43 @@ def main():
 
     case("bom-cves", check_bom)
 
+    # Watchlist scans keep their targets in watchlist.db, whatever the address.
+    watchlist_only = fixtures / "watchlist-only"
+    write_store(watchlist_only / "watchlist.db", [("203.0.113.3", 443, "https", 200),
+                                                  ("10.0.0.9", 22, "ssh", 200),
+                                                  ("10.0.0.10", 22, "ssh", 200)])
+    both = fixtures / "watchlist-and-shards"
+    write_store(both / "shard_024.db", [("192.0.2.1", 80, "stale", 200), ("192.0.2.2", 80, "fresh", 300),
+                                        ("192.0.2.3", 80, "same", 200), ("192.0.2.9", 80, "shard", 200)])
+    write_store(both / "watchlist.db", [("192.0.2.1", 80, "fresh", 300), ("192.0.2.2", 80, "stale", 200),
+                                        ("192.0.2.3", 80, "same", 200), ("192.0.2.4", 80, "watchlist", 200),
+                                        ("10.0.0.1", 80, "watchlist", 200)])
+
+    def services(name, directory, *options):
+        return [(row["ip"], row["service"]) for row in json.loads(query(name, directory=directory, options=options))]
+
+    def check_watchlist():
+        require(services("watchlist-only", watchlist_only) ==
+                [("10.0.0.9", "ssh"), ("10.0.0.10", "ssh"), ("203.0.113.3", "https")],
+                "watchlist hosts are missing or not in numeric order")
+        require(services("watchlist-cidr", watchlist_only, "--nq-ip-range", "10.0.0.0/8") ==
+                [("10.0.0.9", "ssh"), ("10.0.0.10", "ssh")], "CIDR filter is wrong for the watchlist")
+
+    case("watchlist-hosts", check_watchlist)
+
+    def check_newest():
+        require(services("watchlist-merge", both) ==
+                [("10.0.0.1", "watchlist"), ("192.0.2.1", "fresh"), ("192.0.2.2", "fresh"),
+                 ("192.0.2.3", "same"), ("192.0.2.4", "watchlist"), ("192.0.2.9", "shard")],
+                "a port in both stores must be listed once, from the newest record")
+        require(json.loads(query("watchlist-merge-count", directory=both, options=["--nq-count"])) == {"count": 6},
+                "the count differs from the rows listed")
+        # A superseded record must not come back because the newer one does not match.
+        require(services("watchlist-stale", both, "--nq-service", "stale") == [],
+                "a filter matched a superseded record")
+
+    case("watchlist-newest-record", check_newest)
+
     def check_closed_stdout():
         command = [binary, "--net-query", "--data-dir", str(normal), "--nq-format", "json"]
         record = {"name": "closed-stdout", "command": command, "timeout_seconds": 15,
@@ -208,6 +255,10 @@ def main():
                 "missing storage-error diagnostic")
 
     case("corrupt-shard", lambda: check_store_error("corrupt-shard", corrupt))
+    corrupt_watchlist = fixtures / "corrupt-watchlist"
+    shutil.copytree(normal, corrupt_watchlist)
+    (corrupt_watchlist / "watchlist.db").write_bytes(b"This is not a SQLite database.\n")
+    case("corrupt-watchlist", lambda: check_store_error("corrupt-watchlist", corrupt_watchlist))
     case("missing-directory", lambda: check_store_error("missing-directory", fixtures / "missing"))
     # Individual absent shard files in the normal fixture are legitimate: the
     # database only creates shards containing observations. The cases above

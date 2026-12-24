@@ -271,8 +271,11 @@ def main():
         partial_findings = out / 'full-report-is-directory'
         partial_watchlist = partial_findings / 'watchlist'
         partial_watchlist.mkdir(parents=True)
-        full_name = next((findings / 'watchlist').glob('full_*.txt')).name
-        (partial_watchlist / full_name).mkdir()
+        # Reports are named after the second they are written, so block every
+        # name this run can choose.
+        for offset in range(-1, 20):
+            stamp = time.strftime('%Y-%m-%d_%H%M%S', time.localtime(time.time() + offset))
+            (partial_watchlist / f'full_{stamp}.txt').mkdir()
         partial = run('05-full-report-failure', partial_findings, success=False)
         check('partial report retains metadata', partial['database']['meta'], before_failure['meta'])
         check('partial report retains membership', partial['database']['membership'], before_failure['membership'])
@@ -293,6 +296,23 @@ def main():
         check('all-closed reports both closures', empty['reports'].get('diff', '').count('[CLOSED]'), 2)
         check('empty completed set does not repeat closures', '[CLOSED]' in empty_again['reports'].get('diff', ''), False)
         check('empty completed set retains historical rows', len(empty_again['database']['rows']), 2)
+        # Every completed run keeps its own pair of reports, also on one day.
+        for kind in ('diff', 'full'):
+            saved = sorted((findings / 'watchlist').glob(kind + '_*.txt'))
+            check(kind + ' reports kept from every completed run', len(saved), 7)
+            check('first ' + kind + ' report not overwritten',
+                  bool(saved) and saved[0].read_text(encoding='utf-8') == first['reports'].get(kind), True)
+        # The scan's summary points to --net-query, so it must find these hosts.
+        for name, command in (('net-query', ['--net-query', '--nq-format', 'json']),
+                              ('search', ['--search', 'SimpleHTTP', '--search-format', 'json'])):
+            result = subprocess.run([str(binary), *command, '--data-dir', str(data)], cwd=out, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=10)
+            (out / (name + '.stdout.log')).write_bytes(result.stdout)
+            (out / (name + '.stderr.log')).write_bytes(result.stderr)
+            check(name + ' finds the watchlist hosts',
+                  sorted([row['ip'], row['port']] for row in json.loads(result.stdout or b'[]')),
+                  sorted(expected_keys))
         document['fixture_connections'] = {e.marker: e.accepted for e in endpoints}
         require(all(e.accepted > 1 for e in endpoints), 'scanner did not reach both fixtures')
     except Exception:
