@@ -68,16 +68,19 @@
 #include "KmapOutputTable.h"
 #include "kmap_error.h"
 
+#include <limits.h>
 #include <stdlib.h>
 
 KmapOutputTable::KmapOutputTable(int nrows, int ncols) {
+  // nbase allocation helpers accept at most INT_MAX bytes.
+  if (nrows <= 0 || ncols <= 0 ||
+      static_cast<size_t>(nrows) > INT_MAX / sizeof(*table) / ncols)
+    fatal("Invalid output table dimensions: %d x %d", nrows, ncols);
   numRows = nrows;
   numColumns = ncols;
-  assert(numRows > 0);
-  assert(numColumns > 0);
   table = (struct KmapOutputTableCell *) safe_zalloc(sizeof(struct KmapOutputTableCell) * nrows * ncols);
   maxColLen = (int *) safe_zalloc(sizeof(*maxColLen) * ncols);
-  itemsInRow = (int *) safe_zalloc(sizeof(*itemsInRow) * nrows);
+  rowEnds = (unsigned int *) safe_zalloc(sizeof(*rowEnds) * nrows);
   tableout = NULL;
   tableoutsz = 0;
 }
@@ -87,7 +90,7 @@ KmapOutputTable::~KmapOutputTable() {
   struct KmapOutputTableCell *cell;
 
   for(row = 0; row < numRows; row++) {
-    for(col = 0; col < numColumns; col++) {
+    for(col = 0; col < rowEnds[row]; col++) {
       cell = getCellAddy(row, col);
       if (cell->weAllocated) {
         assert(cell->str);
@@ -98,44 +101,31 @@ KmapOutputTable::~KmapOutputTable() {
 
   free(table);
   free(maxColLen);
-  free(itemsInRow);
+  free(rowEnds);
   if (tableout) free(tableout);
 }
 
-void KmapOutputTable::addItem(unsigned int row, unsigned int column, bool fullrow,
-                                bool copy, const char *item, int itemlen) {
-  struct KmapOutputTableCell *cell;
-  int mc = maxColLen[column];
-
-  addItem(row, column, copy, item, itemlen);
-
-  if(fullrow) {
-    maxColLen[column] = mc;
-    cell = getCellAddy(row, column);
-    cell->fullrow = fullrow;
-  }
-  return;
+void KmapOutputTable::addItem(unsigned int row, unsigned int column, bool copy,
+                              const char *item, int itemlen) {
+  addItem(row, column, false, copy, item, itemlen);
 }
 
-void KmapOutputTable::addItem(unsigned int row, unsigned int column, bool copy, const char *item,
-                              int itemlen) {
-  struct KmapOutputTableCell *cell;
-
-  assert(row < numRows);
-  assert(column < numColumns);
-
-  if (itemlen < 0)
-    itemlen = strlen(item);
-
-  if (itemlen == 0)
+void KmapOutputTable::addItem(unsigned int row, unsigned int column, bool fullrow,
+                              bool copy, const char *item, int itemlen) {
+  KmapOutputTableCell *cell = getCellAddy(row, column);
+  const size_t length = itemlen < 0 ? strlen(item) : static_cast<size_t>(itemlen);
+  if (!length)
     return;
+  if (length >= INT_MAX)
+    fatal("Output table item is too long.");
+  itemlen = static_cast<int>(length);
 
-  cell = getCellAddy(row, column);
-  assert(cell->str == NULL); // I'll worry about replacing members if I ever need it
-  itemsInRow[row]++;
-
+  assert(cell->str == NULL);
+  if (rowEnds[row] <= column)
+    rowEnds[row] = column + 1;
   cell->strlength = itemlen;
-
+  cell->fullrow = fullrow;
+  cell->weAllocated = copy;
   if (copy) {
     cell->str = (char *) safe_malloc(itemlen + 1);
     memcpy(cell->str, item, itemlen);
@@ -143,116 +133,73 @@ void KmapOutputTable::addItem(unsigned int row, unsigned int column, bool copy, 
   } else {
     cell->str = (char *) item;
   }
-  cell->weAllocated = copy;
 
-  if (maxColLen[column] < itemlen)
+  if (!fullrow && maxColLen[column] < itemlen)
     maxColLen[column] = itemlen;
-
-  return;
 }
 
-void KmapOutputTable::addItemFormatted(unsigned int row,
-                                          unsigned int column,
-                                          bool fullrow,
-                                          const char *fmt, ...) {
-  struct KmapOutputTableCell *cell;
-  int mc = maxColLen[column];
-  unsigned int res;
-  va_list ap;
-  va_start(ap,fmt);
+void KmapOutputTable::addItemFormatted(unsigned int row, unsigned int column,
+                                       bool fullrow, const char *fmt, ...) {
   char buf[4096];
-  res = Vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_list ap;
+  va_start(ap, fmt);
+  int res = Vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-
-  if (res >= sizeof(buf))
-    fatal("KmapOutputTable only supports adding up to 4096 to a cell via %s.", __func__);
+  if (res < 0)
+    fatal("Could not format output table item.");
+  if (static_cast<size_t>(res) >= sizeof(buf))
+    fatal("Formatted output table items are limited to %d bytes.", (int) sizeof(buf) - 1);
 
   addItem(row, column, fullrow, true, buf, res);
-
-  if(fullrow) {
-    maxColLen[column] = mc;
-    cell = getCellAddy(row, column);
-    cell->fullrow = fullrow;
-  }
 }
 
-/* True if every column in nrow is empty */
-bool KmapOutputTable::emptyRow(unsigned int nrow) {
-        KmapOutputTableCell *cell;
-        unsigned int col;
-        bool isEmpty = true;
-
-        assert(nrow < numRows);
-
-        for(col = 0 ; col < numColumns; col++) {
-                cell = getCellAddy(nrow, col);
-                if(cell->strlength > 0) {
-                        isEmpty = false;
-                        break;
-                }
-        }
-        return isEmpty;
+inline void KmapOutputTable::reserveOutput(size_t required) {
+  if (required <= static_cast<size_t>(tableoutsz))
+    return;
+  if (required > INT_MAX)
+    fatal("Output table is too large.");
+  size_t capacity = tableoutsz ? static_cast<size_t>(tableoutsz) * 2 : 512;
+  if (capacity < required)
+    capacity = required;
+  tableoutsz = capacity > INT_MAX ? INT_MAX : static_cast<int>(capacity);
+  tableout = (char *) safe_realloc(tableout, tableoutsz);
 }
 
- // This function sticks the entire table into a character buffer.
- // Note that the buffer is likely to be reused if you call the
- // function again, and it will also be invalidated if you free the
- // table. If size is not NULL, it will be filled with the size of
- // the ASCII table in bytes (not including the terminating NUL)
- // All blank rows are removed from the returned string
 char *KmapOutputTable::printableTable(int *size) {
-  unsigned int col, row;
-  int p = 0; /* The offset into tableout */
-  int clen = 0;
-  int i;
-  struct KmapOutputTableCell *cell;
-  int validthisrow;
+  size_t pos = 0;
+  reserveOutput(1);
+  for (unsigned int row = 0; row < numRows; row++) {
+    const unsigned int end = rowEnds[row];
+    if (!end)
+      continue;
 
-  if (tableoutsz == 0) {
-    tableoutsz = 512; /* Start us off with half a k */
-    tableout = (char *) safe_malloc(tableoutsz);
-  }
-
-  for(row = 0; row < numRows; row++) {
-    validthisrow = 0;
-
-    if(emptyRow(row))
-        continue;
-
-    cell = getCellAddy(row, 0);
-    if(cell->fullrow && cell->strlength > 0) {
-      /* Full rows are easy, just make sure we have the space + \n\0 */
-      if (cell->strlength + p + 2 > tableoutsz) {
-        tableoutsz = (cell->strlength + p + 2) * 2;
-        tableout = (char *) safe_realloc(tableout, tableoutsz);
+    const KmapOutputTableCell *cells = getCellAddy(row, 0);
+    for (unsigned int col = 0; col < end; col++) {
+      const KmapOutputTableCell &cell = cells[col];
+      // Spanning cells can be wider than their column. Only intermediate
+      // columns need padding. Always leave room for the newline and NUL.
+      if (col + 1 == end || cell.fullrow) {
+        reserveOutput(pos + cell.strlength + 2);
+        memcpy(tableout + pos, cell.str, cell.strlength);
+        pos += cell.strlength;
+        break;
       }
-      memcpy(tableout + p, cell->str,  cell->strlength);
-      p += cell->strlength;
-    } else {
-      for(col = 0; col < numColumns; col++) {
-        cell = getCellAddy(row, col);
-        clen = maxColLen[col];
-        /* Cells get padded with an extra space + \n\0 */
-        if (clen + p + 3 > tableoutsz) {
-          tableoutsz = (cell->strlength + p + 2) * 2;
-          tableout = (char *) safe_realloc(tableout, tableoutsz);
-        }
-        if (cell->strlength > 0) {
-          memcpy(tableout + p, cell->str,  cell->strlength);
-          p += cell->strlength;
-          validthisrow++;
-        }
-        // No point leaving trailing spaces ...
-        if (validthisrow < itemsInRow[row]) {
-          for(i=cell->strlength; i <= clen; i++) // one extra because of space between columns
-            *(tableout + p++) = ' ';
-        }
-      }
+
+      size_t width = maxColLen[col] + 1;
+      reserveOutput(pos + width + 2);
+      if (cell.strlength)
+        memcpy(tableout + pos, cell.str, cell.strlength);
+      size_t padding = width - cell.strlength;
+      if (padding == 1)
+        tableout[pos + cell.strlength] = ' ';
+      else
+        memset(tableout + pos + cell.strlength, ' ', padding);
+      pos += width;
     }
-    *(tableout + p++) = '\n';
+    tableout[pos++] = '\n';
   }
-  *(tableout + p) = '\0';
-
-  if (size) *size = p;
+  tableout[pos] = '\0';
+  if (size)
+    *size = static_cast<int>(pos);
   return tableout;
 }

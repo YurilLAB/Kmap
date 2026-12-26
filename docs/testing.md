@@ -13,7 +13,8 @@ On Linux, install the compiler/build dependencies described in the README, then:
 ./configure
 make -j2
 python3 tests/check_test_gate.py
-make check-kmap
+make -j2 check-kmap
+python3 tests/output_table_errors.py
 python3 tests/runtime_smoke.py ./kmap --artifacts test-results/runtime
 python3 tests/http_metadata_smoke.py ./kmap --artifacts test-results/http-metadata
 python3 tests/query_smoke.py ./kmap --artifacts test-results/query
@@ -62,6 +63,17 @@ the macro newer than the generated scripts and no Autoconf on `PATH`.
 any test fails. It includes storage migration rollback, missing latency batches,
 64-bit topology counters and strict graph JSON. It is a smaller, reviewed suite
 than the inherited `make check`.
+
+The gate check uses GNU Make with disposable stand-ins for every
+`tests/*_test.cc` binary. It verifies that the suite runs each test once,
+stops at early and late failures, propagates checkpoint driver failures and
+removes all unit binaries on `make clean-tests`. Parallel builds still run
+the test executables sequentially.
+
+`tests/output_table_test` checks blank and sparse rows, copied slices, spans,
+padding at buffer boundaries and repeated rendering. After building it, run
+`python3 tests/output_table_errors.py` to verify invalid dimensions and the
+4095-byte formatted cell limit in separate processes.
 
 The critical-state regressions also exercise the actual checkpoint, work-ownership,
 worker-joining and persistence-ordering helpers. They pause a claimed job before

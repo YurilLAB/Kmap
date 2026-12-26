@@ -39,6 +39,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Verify unit inventory, failure propagation and cleanup
+        run: |
+          python3 tests/check_test_gate.py
+          python3 tests/check_test_gate.py --shell bash
+
       - name: Install build deps
         run: |
           sudo apt-get update
@@ -64,10 +69,12 @@ jobs:
       - name: Unit suite (make check-kmap)
         run: |
           set -euo pipefail
-          python3 tests/check_test_gate.py
           # Runs every tests/*_test binary; each prints a pass/fail line and
           # exits non-zero on the first failed assertion.
-          timeout 180 make check-kmap 2>&1 | tee test-results/unit.log
+          timeout 180 make -j2 check-kmap 2>&1 | tee test-results/unit.log
+
+      - name: Output table error diagnostics
+        run: python3 tests/output_table_errors.py
 
       - name: Offline vulnerability feed refresh contracts
         run: python3 tests/update_epss_kev_test.py

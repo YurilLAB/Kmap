@@ -273,8 +273,18 @@ clean-ndiff:
 clean-nping:
 	-cd $(NPINGDIR) && $(MAKE) clean
 
+KMAP_TESTS = tests/kmap_dns_test tests/expr_match_test tests/os_profile_test \
+	tests/net_db_diff_test tests/net_db_fingerprint_test tests/net_db_topo_test \
+	tests/net_db_regression_test tests/entity_graph_json_test tests/topology_assemble_test \
+	tests/checkpoint_persistence_test tests/scheduler_progress_test tests/joined_workers_test \
+	tests/net_db_failure_test tests/net_db_bind_test tests/net_db_lifecycle_test \
+	tests/persistence_boundary_test tests/report_lifetime_test tests/enrichment_store_test \
+	tests/watchlist_state_test tests/watchlist_targets_test tests/http_headers_test \
+	tests/graph_read_test tests/string_pool_test tests/jarm_probe_test \
+	tests/net_enrich_cpe_test tests/stored_json_test tests/output_table_test
+
 clean-tests:
-	@rm -f tests/kmap_dns_test tests/expr_match_test tests/os_profile_test tests/net_db_diff_test tests/net_db_fingerprint_test tests/net_db_topo_test tests/net_db_regression_test tests/entity_graph_json_test tests/topology_assemble_test tests/checkpoint_persistence_test tests/scheduler_progress_test tests/joined_workers_test tests/net_db_failure_test tests/net_db_bind_test tests/net_db_lifecycle_test tests/persistence_boundary_test tests/report_lifetime_test tests/enrichment_store_test tests/watchlist_state_test tests/watchlist_targets_test tests/http_headers_test tests/graph_read_test tests/stored_json_test
+	@rm -f $(KMAP_TESTS)
 
 distclean-pcap:
 	-cd $(LIBPCAPDIR) && $(MAKE) distclean
@@ -380,6 +390,7 @@ tests/watchlist_state_test: watchlist_state.h net_db.h
 tests/watchlist_targets_test: watchlist_targets.h net_db.h
 tests/http_headers_test: http_headers.h
 tests/string_pool_test: string_pool.h
+tests/output_table_test: KmapOutputTable.h
 tests/jarm_probe_test: jarm.h
 tests/net_enrich_cpe_test: net_enrich.h
 net_scan.o: watchlist_targets.h
@@ -489,7 +500,7 @@ check-nsock:
 check-zekmap:
 	@cd $(ZEKMAPDIR)/test && $(PYTHON) run_tests.py
 
-check-kmap: tests/kmap_dns_test tests/expr_match_test tests/os_profile_test tests/net_db_diff_test tests/net_db_fingerprint_test tests/net_db_topo_test tests/net_db_regression_test tests/entity_graph_json_test tests/topology_assemble_test tests/checkpoint_persistence_test tests/scheduler_progress_test tests/joined_workers_test tests/net_db_failure_test tests/net_db_bind_test tests/net_db_lifecycle_test tests/persistence_boundary_test tests/report_lifetime_test tests/enrichment_store_test tests/watchlist_state_test tests/watchlist_targets_test tests/http_headers_test tests/graph_read_test tests/string_pool_test tests/jarm_probe_test tests/net_enrich_cpe_test tests/stored_json_test
+check-kmap: $(KMAP_TESTS)
 	@set -e; for test in $^; do ./$$test; done
 	$(PYTHON) tests/checkpoint_recovery.py ./tests/checkpoint_persistence_test
 
@@ -568,4 +579,4 @@ whois db2-discover http-crossdomainxml http-email-harvest \
 http-wordpress-plugins http-wp-plugins smb-check-vulns \
 )
 
-.PHONY: all clean install uninstall check static debug prerelease release-tarballs release-rpms web distclean lua-format
+.PHONY: all clean clean-tests check-kmap install uninstall check static debug prerelease release-tarballs release-rpms web distclean lua-format

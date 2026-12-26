@@ -114,17 +114,17 @@ class KmapOutputTable {
 
  private:
 
-  bool emptyRow(unsigned int nrow);
+  void reserveOutput(size_t required);
   // The table, squished into 1D.  Access a member via getCellAddy
   struct KmapOutputTableCell *table;
   struct KmapOutputTableCell *getCellAddy(unsigned int row, unsigned int col) {
     assert(row < numRows);  assert(col < numColumns);
-    return table + row * numColumns + col;
+    return table + static_cast<size_t>(row) * numColumns + col;
   }
   int *maxColLen; // An array that gives the maximum length of any member of each column
                   // (excluding terminator)
-  // Array that tells the number of valid (> 0 length) items in each row
-  int *itemsInRow;
+  // One past the last occupied column, or zero for a blank row.
+  unsigned int *rowEnds;
   unsigned int numRows;
   unsigned int numColumns;
   char *tableout; // If printableTable() is called, we return this
