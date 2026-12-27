@@ -9,6 +9,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   for (unsigned char c : line)
     if (c < ' ' || c == 0x7f) std::abort();
   if (kmap_single_line_text(line) != line) std::abort();
+  const std::string field = kmap_report_field(input);
+  if (kmap_report_field(field) != field ||
+      field.find("\xc2\x85") != std::string::npos ||
+      field.find("\xe2\x80\xa8") != std::string::npos ||
+      field.find("\xe2\x80\xa9") != std::string::npos) std::abort();
   const auto parsed = kmap_stored_json_array(input);
   if (parsed.is_discarded()) return 0;
   if (!parsed.is_array()) std::abort();

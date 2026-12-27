@@ -69,26 +69,27 @@ or represent a specific router or laptop.
 
 ### Exporting a saved catalog
 
-In a second Linux x86-64 VM test, a 50,000-row text export took about
-55 ms with either one or four logical CPUs available. The table compares
-the [earlier build](https://github.com/YurilLAB/Kmap/commit/03d45e8edfa30c426bc9a2fd175e3c77d96ace22)
-with the December 2026 report changes. Each pair of exports had identical
-contents.
+In a Linux x86-64 VM, exporting 50,000 saved records took 55–56 ms
+for text and 81–84 ms for JSON. Relative to the
+[earlier build](https://github.com/YurilLAB/Kmap/commit/03d45e8edfa30c426bc9a2fd175e3c77d96ace22),
+the updated exports took about 12% less time for text and 6–7% less for JSON.
+All files matched the earlier build byte for byte.
 
-| Report | Logical CPUs available | Earlier median | Updated median | Updated peak memory |
-|---|---:|---:|---:|---:|
-| Text | 1 | 62.35 ms | 54.99 ms | 22.08 MiB |
-| Text | 4 | 61.43 ms | 54.49 ms | 22.13 MiB |
-| JSON | 1 | 86.16 ms | 88.01 ms | 27.71 MiB |
-| JSON | 4 | 87.09 ms | 88.18 ms | 27.72 MiB |
+| Report | Logical CPUs available | Earlier median | Updated median | Earlier peak memory | Updated peak memory |
+|---|---:|---:|---:|---:|---:|
+| Text | 1 | 62.67 ms | 55.40 ms | 21.86 MiB | 22.10 MiB |
+| Text | 4 | 64.07 ms | 56.39 ms | 21.81 MiB | 22.12 MiB |
+| JSON | 1 | 87.59 ms | 81.12 ms | 27.80 MiB | 27.68 MiB |
+| JSON | 4 | 89.19 ms | 84.02 ms | 27.82 MiB | 27.77 MiB |
 
 The test used the [offline query fixtures](testing.md#query-accuracy-and-local-performance),
-local disk, a 256 MiB address-space limit, two warm-ups and 30 timed
-exports per build and configuration. The builds ran in alternating order.
-Timing included process startup and replacement of an existing report.
-Peak memory is the maximum resident set size of the child process.
-The JSON export took about 1–2 ms longer. The updated writer preserves
-the prior file if a read or write fails.
+local disk and a 256 MiB address-space limit. Each configuration had two
+warm-ups and 60 timed exports per build. The order of the two builds
+alternated. The test shuffled the order of the four configurations each
+round. Timing included process startup and replacement of an existing
+report. Peak memory is the maximum resident set size of the child process.
 
-For this fixture, extra CPU cores made little difference. Larger catalogs,
-longer text fields and other storage devices can give different results.
+The updated writer preserves the prior report if a read or write fails.
+Extra cores showed no consistent advantage for this fixture. Larger
+catalogs, longer text fields and other storage devices can give different
+results.

@@ -11,6 +11,15 @@ int main() {
   CHECK(kmap_single_line_text(" \r\nA\t \x1b[31m\x7f B\n ") == "A [31m B");
   CHECK(kmap_single_line_text("\xc3\xa9") == "\xc3\xa9");
   CHECK(kmap_single_line_text("\xc3") == "\xef\xbf\xbd");
+  for (const char *separator : {"\xc2\x85", "\xe2\x80\xa8", "\xe2\x80\xa9"}) {
+    const std::string value = std::string("a") + separator + "b";
+    CHECK(kmap_single_line_text(value) == value);
+    CHECK(kmap_report_field(value) == "a b");
+    CHECK(kmap_report_field(std::string(" \t") + separator + value + separator) == "a b");
+    CHECK(kmap_json_escape(value) == value);
+  }
+  CHECK(kmap_report_field("\xc2\xa9 \xe2\x80\xa6") == "\xc2\xa9 \xe2\x80\xa6");
+  CHECK(kmap_report_field("\xe2\x80") == "\xef\xbf\xbd\xef\xbf\xbd");
   CHECK(kmap_stored_json_array("").is_array());
   CHECK(kmap_stored_json_array(" \n[ ]\t").empty());
   for (const char *bad : {"null", "{}", "true", "3", "[", "[{}] trailing"})

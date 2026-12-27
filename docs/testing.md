@@ -142,10 +142,13 @@ metadata while retaining real headers and the page title.
 
 `catalog_files.py` runs the built CLI against disposable SQLite files on
 Linux, macOS and Windows. It checks the help examples, command errors,
-empty catalogs, text layout, JSON handling, mixed-case database names,
-watchlist aliases and failed exports.
-POSIX cases cover named pipes, symbolic links, hard links, file modes and
-a forced short write. `export_paths.py` checks the other reserved database paths.
+empty catalogs, text and JSON layout, Unicode line breaks, mixed-case database
+names, watchlist aliases and failed exports. POSIX cases cover named pipes,
+links, permission failures and retries, file modes and a forced short write.
+They also keep a second SQLite connection open while testing that a linked
+database's WAL and shared memory files survive a rejected export. Broken
+links must fail without creating a replacement database. `export_paths.py`
+checks other reserved paths.
 `tests/net_db_failure_test` forces an error during the final replacement.
 `tests/net_db_bind_test` checks that a successful retry clears an earlier
 search error. Both C++ tests also run under the storage sanitizer harnesses.
@@ -192,8 +195,9 @@ concurrently with an export.
 `graph_read_test.cc` checks SQLite read failures and graph depths against an
 independent distance oracle for 100 small seeded graphs (seeds 1 and 1337).
 `graph_contracts.py` exercises the actual offline CLI, including corrupt shards,
-Unicode, empty stores, repeated output and closed output pipes. A nonzero pipe
-exit is failure propagation, not evidence of graceful cancellation.
+broken links on POSIX, Unicode, empty stores, repeated output and closed pipes.
+A nonzero pipe exit shows that the error reached the caller. It does not
+verify graceful cancellation.
 
 ## Sanitizer harnesses
 

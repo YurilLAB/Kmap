@@ -39,6 +39,12 @@ std::string net_watchlist_path(const char *data_dir);
    On failure, optionally return a diagnostic in error. */
 bool net_db_validate_path(const std::string &path, std::string *error = nullptr);
 
+/* Inspect an offline catalog entry without opening a device or pipe. A
+   missing entry returns false with an empty error. Broken links are errors.
+   If requested, return the canonical target for a linked database only. */
+bool net_db_file_exists(const std::string &path, std::string &error,
+                        std::string *linked_target = nullptr);
+
 /* Open (or create) a shard database.  Creates the schema if missing.
    Returns nullptr on failure (error printed to stderr). */
 sqlite3 *net_db_open(const std::string &path);

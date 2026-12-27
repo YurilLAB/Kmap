@@ -16,6 +16,7 @@
 #include <set>
 #include <cmath>
 #include <climits>
+#include <filesystem>
 
 #ifdef WIN32
 #include <windows.h>
@@ -123,6 +124,30 @@ bool net_db_validate_path(const std::string &path, std::string *error) {
   if (strlen(full_path.data()) + 8 > static_cast<size_t>(vfs->mxPathname))
     return fail("database path is too long for SQLite (including its journal)");
   return true;
+}
+
+bool net_db_file_exists(const std::string &path, std::string &error,
+                        std::string *linked_target) {
+  error.clear();
+  if (linked_target) linked_target->clear();
+  std::error_code ec;
+  auto status = std::filesystem::symlink_status(path, ec);
+  if (status.type() == std::filesystem::file_type::not_found &&
+      (!ec || ec == std::errc::no_such_file_or_directory))
+    return false;
+
+  // A linked catalog may be on an unmounted volume. Treating its missing
+  // target as a never-created shard would publish an incomplete report.
+  if (!ec && std::filesystem::is_symlink(status)) {
+    auto target = std::filesystem::canonical(path, ec);
+    if (!ec) {
+      status = std::filesystem::status(target, ec);
+      if (!ec && linked_target) *linked_target = target.string();
+    }
+  }
+  if (ec) error = ec.message();
+  else if (!std::filesystem::is_regular_file(status)) error = "expected a regular file";
+  return error.empty();
 }
 
 /* Schema creation SQL */

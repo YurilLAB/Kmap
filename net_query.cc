@@ -370,32 +370,6 @@ static std::string classify_device(const std::string &service, int port) {
  * malformed. Filters and output share the same parsed metadata.
  * ----------------------------------------------------------------------- */
 
-/* Escape a string for a JSON value AND guarantee the result is valid UTF-8.
-   Scan targets routinely return banners / web titles / versions that are not
-   valid UTF-8 (raw Latin-1 bytes, or a multi-byte sequence the capture truncated
-   mid-codepoint). RFC 8259 requires JSON text to be UTF-8, so any malformed or
-   truncated sequence is replaced with U+FFFD; otherwise jq / Python json / the
-   ingester reject the whole document. This mirrors the error_handler_t::replace
-   that yuril_export.cc and output_json.cc already use via nlohmann. */
-static std::string json_escape(const std::string &in) {
-  return kmap_json_escape(in);   /* single source of truth: json_escape.h */
-}
-
-static void json_kv_str(std::ostringstream &oss, const char *key,
-                        const std::string &val, bool &first) {
-  if (val.empty()) return;
-  if (!first) oss << ',';
-  first = false;
-  oss << '"' << key << "\":\"" << json_escape(val) << '"';
-}
-
-static void json_kv_int(std::ostringstream &oss, const char *key,
-                        int64_t val, bool &first) {
-  if (!first) oss << ',';
-  first = false;
-  oss << '"' << key << "\":" << val;
-}
-
 static std::string format_result_json(const std::string &ip, int port,
                                       const std::string &proto,
                                       const std::string &service,
@@ -411,49 +385,67 @@ static std::string format_result_json(const std::string &ip, int port,
                                       const std::string &cloud_provider,
                                       const std::string &device_class,
                                       const std::vector<std::string> &tags) {
-  std::ostringstream oss;
-  bool first = true;
-  oss << '{';
-  json_kv_str(oss, "ip",         ip,         first);
-  json_kv_int(oss, "port",       port,       first);
-  json_kv_str(oss, "proto",      proto,      first);
-  json_kv_str(oss, "service",    service,    first);
-  json_kv_str(oss, "version",    version,    first);
-  if (asn > 0)             json_kv_int(oss, "asn",       asn,       first);
-  json_kv_str(oss, "as_name",    as_name,    first);
-  json_kv_str(oss, "country",    country,    first);
-  json_kv_str(oss, "hostname",   hostname,   first);
-  json_kv_str(oss, "web_title",  web_title,  first);
-  json_kv_str(oss, "web_server", web_server, first);
-  if (!cpe.empty()) json_kv_str(oss, "cpe", cpe, first);
-  if (!cloud_provider.empty()) json_kv_str(oss, "cloud", cloud_provider, first);
-  json_kv_str(oss, "device_class", device_class, first);
+  std::string row;
+  row.reserve(128);
+  row += '{';
+  auto key = [&](const char *name) {
+    if (row.size() > 1) row += ',';
+    row += '"';
+    row += name;
+    row += "\":";
+  };
+  auto quoted = [&](const std::string &value) {
+    row += '"';
+    row += kmap_json_escape(value);
+    row += '"';
+  };
+  auto text = [&](const char *name, const std::string &value) {
+    if (value.empty()) return;
+    key(name);
+    quoted(value);
+  };
+
+  text("ip", ip);
+  key("port");
+  row += std::to_string(port);
+  text("proto", proto);
+  text("service", service);
+  text("version", version);
+  if (asn > 0) {
+    key("asn");
+    row += std::to_string(asn);
+  }
+  text("as_name", as_name);
+  text("country", country);
+  text("hostname", hostname);
+  text("web_title", web_title);
+  text("web_server", web_server);
+  text("cpe", cpe);
+  text("cloud", cloud_provider);
+  text("device_class", device_class);
   if (!tags.empty()) {
-    if (!first) oss << ',';
-    first = false;
-    oss << "\"tags\":[";
+    key("tags");
+    row += '[';
     for (size_t i = 0; i < tags.size(); i++) {
-      if (i) oss << ',';
-      oss << '"' << json_escape(tags[i]) << '"';
+      if (i) row += ',';
+      quoted(tags[i]);
     }
-    oss << ']';
+    row += ']';
   }
-  /* Preserve legacy malformed values as escaped strings. Valid arrays are
-   * serialized from the same parse used by filters and derived tags. */
   if (!cves_json.empty() && cves_json != "[]") {
-    if (!first) oss << ',';
-    /* cves is the last emitted field, so `first` is intentionally not updated
-       here (a trailing `first = false` would be a dead store). Keep this block
-       last, or restore the assignment if another field is appended after it. */
+    key("cves");
+    // Re-serialize arrays so a leading BOM cannot appear mid-document.
+    // Preserve malformed legacy values as escaped strings.
     if (cves.parsed.is_array())
-      // Re-serialize: an accepted leading BOM is legal at a document start,
-      // but cannot be embedded verbatim in the middle of this document.
-      oss << "\"cves\":" << cves.parsed.dump();
+      row += cves.parsed.dump();
     else
-      oss << "\"cves\":\"" << json_escape(cves_json) << '"';
+      quoted(cves_json);
   }
-  oss << '}';
-  return oss.str();
+  row += '}';
+  // Sorted reports hold many rows at once. Release spare capacity before
+  // moving the finished row into the sort buffer.
+  row.shrink_to_fit();
+  return row;
 }
 
 /* Do not execute a partial filter. A failed text bind can otherwise
@@ -486,21 +478,21 @@ static std::string format_result(const std::string &ip, int port,
   // previous versions, with a two-space gap for long addresses.
   std::string line;
   line.reserve(32); // Address column and a short service name.
-  line += kmap_single_line_text(ip);
+  line += kmap_report_field(ip);
   line += ':';
   line += std::to_string(port);
   line += '/';
-  line += kmap_single_line_text(proto);
+  line += kmap_report_field(proto);
   line.append(line.size() < 24 ? 24 - line.size() : 2, ' ');
-  line += service.empty() ? "unknown" : kmap_single_line_text(service);
+  line += service.empty() ? "unknown" : kmap_report_field(service);
 
   if (!version.empty()) {
     line += "  ";
-    line += kmap_single_line_text(version);
+    line += kmap_report_field(version);
   }
   if (!cves.first_summary.empty()) {
     line += "  ";
-    line += kmap_single_line_text(cves.first_summary);
+    line += kmap_report_field(cves.first_summary);
   }
   if (!tags.empty()) {
     line += "  [";
@@ -681,17 +673,15 @@ int run_net_query(const char *data_dir,
 
   /* Opens a store that exists; a missing one is empty, not an error. */
   auto open_store = [&](const std::string &db_path) -> sqlite3 * {
-    FILE *test = fopen(db_path.c_str(), "r");
-    if (!test) {
-      if (errno != ENOENT) {
+    std::string error;
+    if (!net_db_file_exists(db_path, error)) {
+      if (!error.empty()) {
         log_write(LOG_STDERR, "net-query: ERROR: cannot read %s: %s\n",
-                  db_path.c_str(), strerror(errno));
+                  db_path.c_str(), error.c_str());
         failed = true;
       }
       return nullptr;
     }
-    fclose(test);
-
     sqlite3 *db = net_db_open(db_path);
     if (!db) {
       log_write(LOG_STDERR,

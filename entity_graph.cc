@@ -21,7 +21,6 @@
 #include "json_escape.h"
 
 #include <cctype>
-#include <filesystem>
 #include <memory>
 #include <set>
 #include <utility>
@@ -177,12 +176,6 @@ int entity_graph_build(const char *data_dir, const char *seed_ip, int depth,
     if (error) *error = path + ": " + read_error;
     return -3;
   };
-  auto exists = [&](const std::string &path) {
-    std::error_code status;
-    bool found = std::filesystem::exists(path, status);
-    read_error = status ? status.message() : "";
-    return found;
-  };
   auto make_lookups = [](const std::set<std::string> &cs,
                          const std::set<std::string> &ds) {
     std::set<std::pair<std::string, std::string>> result;
@@ -196,7 +189,7 @@ int entity_graph_build(const char *data_dir, const char *seed_ip, int depth,
   };
   {
     std::string path = net_shard_path(data_dir, net_shard_index(seed_u32));
-    if (!exists(path)) return read_error.empty() ? -2 : failure(path);
+    if (!net_db_file_exists(path, read_error)) return read_error.empty() ? -2 : failure(path);
     Database db(net_db_open(path), net_db_close);
     if (!db) { read_error = "cannot open shard"; return failure(path); }
     if (!add_ip_subgraph(db.get(), seed_u32, assembled_nodes, assembled_edges,
@@ -215,7 +208,7 @@ int entity_graph_build(const char *data_dir, const char *seed_ip, int depth,
     for (int sh = 0; sh < NET_SHARD_COUNT &&
          visited.size() - 1 + next.size() < COHORT_CAP; ++sh) {
       std::string path = net_shard_path(data_dir, sh);
-      if (!exists(path)) {
+      if (!net_db_file_exists(path, read_error)) {
         if (!read_error.empty()) return failure(path);
         continue;
       }
@@ -241,7 +234,7 @@ int entity_graph_build(const char *data_dir, const char *seed_ip, int depth,
     for (uint32_t ip : next) by_shard[net_shard_index(ip)].push_back(ip);
     for (const auto &group : by_shard) {
       std::string path = net_shard_path(data_dir, group.first);
-      if (!exists(path)) {
+      if (!net_db_file_exists(path, read_error)) {
         if (read_error.empty()) read_error = "cohort shard disappeared";
         return failure(path);
       }

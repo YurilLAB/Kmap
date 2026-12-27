@@ -127,9 +127,21 @@ static inline std::string kmap_json_repair_utf8(const std::string &in) {
 /* A title occupies one report line. Collapse ASCII controls and whitespace so
  * target-supplied content cannot create headings or terminal escape sequences.
  * Repair invalid UTF-8, including a title truncated inside a code point. */
-static inline std::string kmap_single_line_text(const std::string &in) {
+static inline std::string kmap_single_line_text(const std::string &in,
+                                                bool unicode_breaks = false) {
   std::string out;
-  for (unsigned char c : in) {
+  for (size_t i = 0; i < in.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(in[i]);
+    if (unicode_breaks && c >= 0xc2) {
+      if (c == 0xc2 && in.compare(i, 2, "\xc2\x85") == 0) {
+        ++i; // U+0085 NEXT LINE
+        c = ' ';
+      } else if (c == 0xe2 && (in.compare(i, 3, "\xe2\x80\xa8") == 0 ||
+                               in.compare(i, 3, "\xe2\x80\xa9") == 0)) {
+        i += 2; // U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR
+        c = ' ';
+      }
+    }
     if (c <= ' ' || c == 0x7f) {
       if (!out.empty() && out.back() != ' ') out += ' ';
     } else {
@@ -138,6 +150,12 @@ static inline std::string kmap_single_line_text(const std::string &in) {
   }
   if (!out.empty() && out.back() == ' ') out.pop_back();
   return kmap_json_repair_utf8(out);
+}
+
+/* Unicode-aware readers split on more than CR and LF. Normalize those
+ * extra boundaries for display only, leaving stored values and JSON intact. */
+static inline std::string kmap_report_field(const std::string &in) {
+  return kmap_single_line_text(in, true);
 }
 
 #endif /* KMAP_JSON_ESCAPE_H */

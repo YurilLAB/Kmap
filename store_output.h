@@ -104,31 +104,47 @@ inline FILE *StoreOutput::open_file(const char *path, const char *data_dir,
 #else
   // Reserve ASCII database names across case-sensitive and insensitive
   // volumes. A catalog may later be copied to a different filesystem.
-  auto name = destination.filename().native();
-  for (char &c : name)
-    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  auto fold = [](std::string value) {
+    for (char &c : value)
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return value;
+  };
+  const auto name = fold(destination.filename().native());
 #endif
   std::vector<std::string> inputs;
   auto protect = [&](const std::string &base) {
     for (const char *suffix : {"", "-wal", "-shm", "-journal"})
       inputs.push_back(base + suffix);
   };
-  protect(net_watchlist_path(data_dir));
-  protect(std::string(data_dir) + "/topo.db");
+  auto protect_database = [&](const std::string &base) {
+    protect((directory / std::filesystem::path(base).filename()).string());
+    // SQLite on Unix resolves symbolic links before choosing the names of
+    // its WAL, shared memory and journal. Guard both sets of names, even
+    // when SQLite has not created those files yet.
+    std::string target;
+    if (!net_db_file_exists(base, error, &target) && !error.empty()) {
+      error = "cannot inspect store file " + base + ": " + error;
+      return false;
+    }
+    if (!target.empty()) protect(target);
+    return true;
+  };
+  if (!protect_database(net_watchlist_path(data_dir)) ||
+      !protect_database(std::string(data_dir) + "/topo.db")) return nullptr;
   for (int shard = 0; shard < NET_SHARD_COUNT; ++shard)
-    protect(net_shard_path(data_dir, shard));
+    if (!protect_database(net_shard_path(data_dir, shard))) return nullptr;
 
   for (const auto &input : inputs) {
-    const auto reserved = directory / std::filesystem::path(input).filename();
+    const std::filesystem::path reserved(input);
 #ifdef WIN32
     const bool same = CompareStringOrdinal(destination.c_str(), -1, reserved.c_str(), -1, TRUE) == CSTR_EQUAL;
 #else
-    const bool same = name == reserved.filename().native() &&
-        (destination.parent_path() == directory ||
-         std::filesystem::equivalent(destination.parent_path(), directory, path_error));
+    const bool same = name == fold(reserved.filename().native()) &&
+        (destination.parent_path() == reserved.parent_path() ||
+         std::filesystem::equivalent(destination.parent_path(), reserved.parent_path(), path_error));
     if (path_error) { error = path_error.message(); return nullptr; }
 #endif
-    if (same) { error = "output aliases a store file: " + reserved.string(); return nullptr; }
+    if (same) { error = "output aliases a store file: " + input; return nullptr; }
   }
   // Check access and file identity without creating or truncating the target.
   int fd = -1;

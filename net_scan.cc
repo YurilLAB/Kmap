@@ -41,7 +41,6 @@
 #include <string>
 #include <vector>
 #include <fstream>
-#include <filesystem>
 #include <set>
 #include <map>
 #include <algorithm>
@@ -2149,11 +2148,10 @@ int run_net_cluster_cli() {
   /* Step 1: get the target's own fingerprint set from its shard. */
   int target_shard = net_shard_index(target_u32);
   std::string target_shard_path = net_shard_path(data_dir, target_shard);
-  std::error_code seed_status;
-  if (!std::filesystem::exists(target_shard_path, seed_status)) {
+  std::string read_error;
+  if (!net_db_file_exists(target_shard_path, read_error)) {
     fprintf(stderr, "net-cluster: cannot read seed shard %s%s%s\n",
-            target_shard_path.c_str(), seed_status ? ": " : "",
-            seed_status ? seed_status.message().c_str() : "");
+            target_shard_path.c_str(), read_error.empty() ? "" : ": ", read_error.c_str());
     return 1;
   }
   sqlite3 *target_db = net_db_open(target_shard_path);
@@ -2162,7 +2160,6 @@ int run_net_cluster_cli() {
             target_shard_path.c_str());
     return 1;
   }
-  std::string read_error;
   std::vector<NetFingerprint> target_fps =
       net_db_get_fingerprints_for_ip(target_db, o.nc_ip, &read_error);
   net_db_close(target_db);
@@ -2190,16 +2187,12 @@ int run_net_cluster_cli() {
 
   for (int sh = 0; sh < NET_SHARD_COUNT; sh++) {
     std::string sp = net_shard_path(data_dir, sh);
-    /* Skip shards whose file does not exist — saves a noisy stderr
-       from net_db_open when shards have not been populated yet. */
-    std::error_code status;
-    bool found = std::filesystem::exists(sp, status);
-    if (status) {
+    if (!net_db_file_exists(sp, read_error)) {
+      if (read_error.empty()) continue;
       fprintf(stderr, "net-cluster: cannot inspect shard %s: %s\n",
-              sp.c_str(), status.message().c_str());
+              sp.c_str(), read_error.c_str());
       return 1;
     }
-    if (!found) continue;
 
     sqlite3 *db = net_db_open(sp);
     if (!db) return 1;
@@ -2453,15 +2446,14 @@ int run_search_cli() {
   bool failed = false;
   /* Opens a store that exists; a missing one is empty, not an error. */
   auto open_store = [&](const std::string &path) -> sqlite3 * {
-    FILE *t = fopen(path.c_str(), "r");
-    if (!t) {
-      if (errno != ENOENT) {
-        fprintf(stderr, "search: ERROR: cannot read %s: %s\n", path.c_str(), strerror(errno));
+    std::string error;
+    if (!net_db_file_exists(path, error)) {
+      if (!error.empty()) {
+        fprintf(stderr, "search: ERROR: cannot read %s: %s\n", path.c_str(), error.c_str());
         failed = true;
       }
       return nullptr;
     }
-    fclose(t);
     sqlite3 *db = net_db_open(path);
     if (!db) failed = true;
     return db;
@@ -2550,15 +2542,15 @@ int run_search_cli() {
     }
     fprintf(out, "]\n");
   } else {
-    fprintf(out, "# search '%s': %zu match(es)\n", kmap_single_line_text(o.search_query).c_str(), all.size());
+    fprintf(out, "# search '%s': %zu match(es)\n", kmap_report_field(o.search_query).c_str(), all.size());
     for (const NetSearchHit &h : all) {
-      fprintf(out, "%-15s %-6d %-10s %-22s", kmap_single_line_text(h.ip).c_str(), h.port,
-              h.service.empty() ? "-" : kmap_single_line_text(h.service).c_str(),
-              h.version.empty() ? "-" : kmap_single_line_text(h.version).c_str());
-      if (!h.country.empty())        fprintf(out, " %s", kmap_single_line_text(h.country).c_str());
-      if (!h.as_name.empty())        fprintf(out, " [%s]", kmap_single_line_text(h.as_name).c_str());
-      if (!h.cloud_provider.empty()) fprintf(out, " {%s}", kmap_single_line_text(h.cloud_provider).c_str());
-      if (!h.web_title.empty())      fprintf(out, " \"%s\"", kmap_single_line_text(h.web_title).c_str());
+      fprintf(out, "%-15s %-6d %-10s %-22s", kmap_report_field(h.ip).c_str(), h.port,
+              h.service.empty() ? "-" : kmap_report_field(h.service).c_str(),
+              h.version.empty() ? "-" : kmap_report_field(h.version).c_str());
+      if (!h.country.empty())        fprintf(out, " %s", kmap_report_field(h.country).c_str());
+      if (!h.as_name.empty())        fprintf(out, " [%s]", kmap_report_field(h.as_name).c_str());
+      if (!h.cloud_provider.empty()) fprintf(out, " {%s}", kmap_report_field(h.cloud_provider).c_str());
+      if (!h.web_title.empty())      fprintf(out, " \"%s\"", kmap_report_field(h.web_title).c_str());
       fprintf(out, "\n");
     }
   }
@@ -2665,6 +2657,13 @@ int run_topo_export_cli() {
   char topo_path[1024];
   snprintf(topo_path, sizeof(topo_path), "%s/topo.db", data_dir);
 
+  // An absent topology file is initialized below. A broken link or a
+  // special file must not be opened or silently initialized.
+  std::string read_error;
+  if (!net_db_file_exists(topo_path, read_error) && !read_error.empty()) {
+    fprintf(stderr, "topo-export: cannot read %s: %s\n", topo_path, read_error.c_str());
+    return 1;
+  }
   sqlite3 *db = net_db_open(topo_path);
   if (!db) {
     fprintf(stderr, "topo-export: cannot open %s -- run --tracemap first\n",
@@ -2677,7 +2676,6 @@ int run_topo_export_cli() {
      Every read is checked: a corrupt store must fail the export rather
      than produce a smaller graph that looks complete. */
   std::set<uint32_t> include_nodes;
-  std::string read_error;
 
   if (o.topo_around_ip != 0) {
     include_nodes = bfs_neighborhood(db, o.topo_around_ip,

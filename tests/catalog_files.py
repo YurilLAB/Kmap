@@ -83,6 +83,106 @@ class CatalogFiles(unittest.TestCase):
                     self.assertEqual(self.store.read_bytes(), before)
             self.output.unlink()
 
+    @unittest.skipIf(os.name == "nt", "link creation requires additional Windows privileges")
+    def test_linked_database_and_journals(self):
+        # SQLite on Unix places its WAL beside the final target of a symlink.
+        # Reserve those names both before and while another connection uses them.
+        target = self.data / "other directory" / "History.db"
+        write_store(target, [("192.0.2.9", 100, "inventory", 200)])
+        link = self.data / "history"
+        link.symlink_to(target.relative_to(self.data))
+        self.store.symlink_to(link.name)
+        for mode in MODES:
+            with self.subTest(mode=mode[0], kind="valid link"):
+                self.invoke(*mode, self.output)
+                row, = json.loads(self.output.read_bytes())
+                self.assertEqual(row["service"], "inventory")
+                self.assertTrue(self.store.is_symlink() and link.is_symlink())
+        for suffix in ("-journal", "-wal", "-shm"):
+            path = target.with_name(target.name + suffix)
+            self.assertFalse(path.exists())
+            for mode in MODES:
+                with self.subTest(mode=mode[0], suffix=suffix):
+                    result = self.invoke(*mode, path, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertFalse(path.exists())
+        with closing(sqlite3.connect(target)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            db.execute("CREATE TABLE extra(i)")
+            db.execute("INSERT INTO extra VALUES(9)")
+            db.commit()
+            for suffix in ("-wal", "-shm"):
+                path = target.with_name(target.name + suffix)
+                alias = self.data / "alias"
+                os.link(path, alias)
+                try:
+                    before = path.read_bytes()
+                    for destination in (path, alias):
+                        for mode in MODES:
+                            with self.subTest(mode=mode[0], path=destination.name, suffix=suffix):
+                                result = self.invoke(*mode, destination, success=False)
+                                self.assertIn(b"aliases a store file", result.stderr)
+                                self.assertTrue(alias.samefile(path))
+                                self.assertEqual(path.read_bytes(), before)
+                finally:
+                    alias.unlink()
+            self.assertEqual(db.execute("SELECT i FROM extra").fetchone(), (9,))
+        with closing(sqlite3.connect(target)) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+            self.assertEqual(db.execute("SELECT i FROM extra").fetchone(), (9,))
+
+    @unittest.skipIf(os.name == "nt", "link creation requires additional Windows privileges")
+    def test_broken_database_link_is_a_read_error(self):
+        missing = self.data / "offline" / "history.db"
+        self.output.write_bytes(PREVIOUS)
+        for link in (self.store, self.data / "shard_008.db"):
+            if link != self.store:
+                self.create_store()
+            link.symlink_to(missing)
+            for mode in MODES:
+                for output in ((), (mode[-1], self.output)):
+                    with self.subTest(mode=mode[0], link=link.name, file=bool(output)):
+                        result = self.invoke(*mode[:-1], *output, success=False)
+                        self.assertIn(link.name.encode(), result.stderr)
+                        self.assertNotIn(b"result(s) from", result.stdout)
+                        self.assertEqual(self.output.read_bytes(), PREVIOUS)
+                        self.assertTrue(link.is_symlink())
+                        self.assertFalse(missing.exists())
+            link.unlink()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_pipe_in_place_of_database(self):
+        os.mkfifo(self.store)
+        self.output.write_bytes(PREVIOUS)
+        for mode in MODES:
+            for output in ((), (mode[-1], self.output)):
+                with self.subTest(mode=mode[0], file=bool(output)):
+                    result = self.invoke(*mode[:-1], *output, success=False)
+                    self.assertIn(b"regular file", result.stderr)
+                    self.assertTrue(self.store.is_fifo())
+                    self.assertEqual(self.output.read_bytes(), PREVIOUS)
+
+    def test_directory_in_place_of_database(self):
+        self.store.mkdir()
+        self.output.write_bytes(PREVIOUS)
+        for mode in MODES:
+            for output in ((), (mode[-1], self.output)):
+                with self.subTest(mode=mode[0], file=bool(output)):
+                    result = self.invoke(*mode[:-1], *output, success=False)
+                    self.assertIn(b"regular file", result.stderr)
+                    self.assertEqual(self.output.read_bytes(), PREVIOUS)
+
+    @unittest.skipIf(os.name == "nt", "link creation requires additional Windows privileges")
+    def test_topology_does_not_initialize_a_broken_link(self):
+        link = self.data / "topo.db"
+        link.symlink_to("unavailable.db")
+        self.output.write_bytes(PREVIOUS)
+        result = self.invoke("--topo-export", self.output, success=False)
+        self.assertIn(b"cannot read", result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(link.exists())
+        self.assertEqual(self.output.read_bytes(), PREVIOUS)
+
     def test_existing_sidecars(self):
         for suffix in ("-journal", "-wal", "-shm"):
             sidecar = self.data / ("watchlist.db" + suffix)
@@ -109,6 +209,29 @@ class CatalogFiles(unittest.TestCase):
                 self.assertTrue(self.output.is_symlink())
                 self.assertEqual(json.loads(target.read_bytes())[0]["service"], "inventory")
 
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX access")
+    def test_permission_failure_then_retry(self):
+        catalog = self.data / "catalog"
+        db = catalog / "watchlist.db"
+        write_store(db, [("192.0.2.9", 100, "inventory", 200)])
+        for mode in MODES:
+            args = ("--data-dir", catalog, *mode, self.output)
+            self.invoke(*args)  # apply migrations before testing access failures
+            for path, bits in ((db, 0), (catalog, 0), (self.output, 0o400), (self.data, 0o555)):
+                with self.subTest(mode=mode[0], path=path.name):
+                    self.output.write_bytes(PREVIOUS)
+                    previous_mode = path.stat().st_mode & 0o777
+                    try:
+                        path.chmod(bits)
+                        result = self.invoke(*args, success=False)
+                    finally:
+                        path.chmod(previous_mode)
+                    self.assertTrue(result.stderr)
+                    self.assertEqual(self.output.read_bytes(), PREVIOUS)
+                    self.invoke(*args)
+                    row, = json.loads(self.output.read_bytes())
+                    self.assertEqual(row["service"], "inventory")
+
     @unittest.skipIf(os.name == "nt", "POSIX permissions")
     def test_permissions_and_other_hard_links(self):
         backup = self.data / "backup.json"
@@ -120,7 +243,9 @@ class CatalogFiles(unittest.TestCase):
                 self.output.write_bytes(PREVIOUS)
                 self.output.chmod(0o640)
                 os.link(self.output, backup)
-                self.invoke(*mode, self.output)
+                with self.output.open("rb") as reader:
+                    self.invoke(*mode, self.output)
+                    self.assertEqual(reader.read(), PREVIOUS)
                 self.assertEqual(self.output.stat().st_mode & 0o777, 0o640)
                 self.assertEqual(backup.read_bytes(), PREVIOUS)
                 backup.unlink()
@@ -196,6 +321,26 @@ class CatalogFiles(unittest.TestCase):
         self.assertEqual(json.loads(self.output.read_bytes()), [])
         self.assertEqual(list(self.data.iterdir()), [self.output])
 
+    def test_json_layout(self):
+        write_store(self.store, [("192.0.2.1", 100, "inventory", 200),
+                                 ("192.0.2.2", 101, "", 200)])
+        self.invoke("--net-query", "--nq-count", "--nq-format", "json")  # apply migrations
+        version = 'Café "保存"\\x\n\x00'
+        with closing(sqlite3.connect(self.store)) as db:
+            db.execute("UPDATE hosts SET asn=4200000000, version=?, web_title=?, cves=? WHERE port=100",
+                       (version, "abc\txyz", json.dumps(CVES)))
+            db.execute("UPDATE hosts SET proto=NULL, cves='[' WHERE port=101")
+            db.commit()
+        self.invoke(*MODES[0], self.output)
+        expected = [
+            dict(ip="192.0.2.1", port=100, proto="tcp", service="inventory", version=version,
+                 asn=4200000000, web_title="abc\txyz", tags=["vuln"],
+                 cves=[dict(sorted(item.items())) for item in CVES]),
+            dict(ip="192.0.2.2", port=101, cves="["),
+        ]
+        self.assertEqual(self.output.read_text(encoding="utf-8"),
+                         json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n")
+
     def test_text_layout(self):
         write_store(self.store, [("192.0.2.1", 100, "inventory", 200),
                                  ("192.0.2.15", 101, "", 200),
@@ -214,7 +359,7 @@ class CatalogFiles(unittest.TestCase):
 
     def test_saved_text(self):
         service = "inventory\nsecond\trow\x1b[31m"
-        version = "Café\r\nβ\x00end"
+        version = "Café\r\nβ\x00end\u0085next\u2028line\u2029paragraph"
         write_store(self.store, [("192.0.2.9", 100, service, 200)])
         with closing(sqlite3.connect(self.store)) as db:
             db.execute("UPDATE hosts SET version = ?", (version,))
@@ -230,7 +375,10 @@ class CatalogFiles(unittest.TestCase):
                 lines = self.output.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(len(lines), 2 if mode[0] == "--search" else 1)
                 self.assertIn("inventory second row [31m", lines[-1])
-                self.assertIn("Café β end", lines[-1])
+                self.assertIn("Café β end next line paragraph", lines[-1])
+        with closing(sqlite3.connect(self.store)) as db:
+            self.assertEqual(db.execute("SELECT service, version FROM hosts").fetchone(),
+                             (service, version))
 
     def test_conflicting_or_empty_options(self):
         for options in (

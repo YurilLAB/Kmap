@@ -30,8 +30,9 @@ kmap --data-dir kmap-data --search "inventory"
 - For scripts, check the exit status before reading the result. A successful
   JSON list with no matches is `[]`. A successful JSON count is an object
   such as `{"count":0}`. Diagnostics for JSON sent to stdout go to stderr.
-  Text reports keep each record on one line. JSON preserves embedded line
-  breaks and zero bytes as escaped values and repairs invalid UTF-8.
+  Text reports collapse line breaks, including Unicode line and paragraph
+  separators, so each record stays on one line. JSON preserves those characters
+  and embedded zero bytes, and repairs invalid UTF-8.
 
 ## Keep the catalog and reports separate
 
@@ -44,11 +45,20 @@ Use a dedicated report name. Kmap reserves the 32 shard names, `watchlist.db`,
 absent. The names are reserved in any letter case inside the selected
 catalog so a report cannot turn into a database when copied to a drive
 such as FAT32. Kmap also checks existing file aliases, including hard links.
-Keep the directory and its links stable while exporting. Opening a legacy catalog
-can upgrade its schema. For a file-level backup, close all applications using
-the catalog and copy the entire directory together with any
-[SQLite WAL files](https://sqlite.org/wal.html#the_wal_file).
-An export contains selected records and cannot restore a complete catalog.
+
+If a database is a symbolic link, Kmap protects the database and journal
+names beside both the link and its target. [SQLite on Unix](https://www.sqlite.org/howtocorrupt.html#_multiple_links_to_the_same_file)
+resolves the link before opening the database. A missing shard is normal.
+A broken database link, directory or pipe at a database path makes a file
+export fail. If a local drive was disconnected, reconnect it and check the
+link before retrying. Keep the directory and its links stable while exporting.
+
+Opening a legacy catalog can upgrade its schema. For a file-level backup,
+close all applications using the catalog and copy the entire directory
+together with any [SQLite WAL files](https://sqlite.org/wal.html#the_wal_file).
+If you use symbolic links, include the linked databases and their WALs in
+the backup. An export contains selected records and cannot restore a
+complete catalog.
 
 For query, search, cluster, entity graph and topology exports, Kmap writes a
 regular file beside its destination and replaces the previous report only

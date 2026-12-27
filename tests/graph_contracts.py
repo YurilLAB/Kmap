@@ -95,6 +95,16 @@ def main():
             run('corrupt-'+mode, corrupt, ['--'+mode, ips[0]], good=False)
         require(sha(bad) == bad_hash, 'corrupt file changed')
     case('corrupt-peer-rejected', corrupt_peer)
+    if os.name == 'posix':
+        def broken_peer():
+            directory = runner.artifacts/'broken-link'
+            shutil.copytree(data, directory)
+            link = directory/'shard_001.db'
+            link.symlink_to('unavailable.db')
+            for mode in ['entity-graph', 'net-cluster']:
+                run('broken-'+mode, directory, ['--'+mode, ips[0]], good=False)
+            require(link.is_symlink() and not link.exists(), 'initialized missing peer')
+        case('broken-peer-link-rejected', broken_peer)
     invalid = runner.artifacts/'invalid-utf8'
     shutil.copytree(data, invalid)
     for ip in ips[:2]: insert(invalid, ip, b'bad\xff.test', 'hostname')
