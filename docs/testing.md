@@ -149,6 +149,11 @@ They also keep a second SQLite connection open while testing that a linked
 database's WAL and shared memory files survive a rejected export. Broken
 links must fail without creating a replacement database. `export_paths.py`
 checks other reserved paths.
+
+A separate test updates two rows in a WAL database while both saved-data
+commands read it. Neither reader should see an uncommitted half-update.
+The test checks the new values after commit and again after a rollback.
+
 `tests/net_db_failure_test` forces an error during the final replacement.
 `tests/net_db_bind_test` checks that a successful retry clears an earlier
 search error. Both C++ tests also run under the storage sanitizer harnesses.

@@ -183,6 +183,33 @@ class CatalogFiles(unittest.TestCase):
         self.assertFalse(link.exists())
         self.assertEqual(self.output.read_bytes(), PREVIOUS)
 
+    def test_readers_see_only_committed_rows(self):
+        write_store(self.store, [("192.0.2.1", 100, "inventory", 200),
+                                 ("192.0.2.2", 100, "inventory", 200)])
+        self.invoke("--net-query", "--nq-count", "--nq-format", "json")  # apply migrations
+
+        def check_versions(expected):
+            for mode in MODES:
+                with self.subTest(mode=mode[0], expected=expected):
+                    self.invoke(*mode, self.output)
+                    rows = json.loads(self.output.read_bytes())
+                    self.assertEqual([row["version"] for row in rows], [expected, expected])
+
+        with closing(sqlite3.connect(self.store)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+            db.execute("UPDATE hosts SET version='first'")
+            db.commit()
+            db.execute("UPDATE hosts SET version='next' WHERE ip='192.0.2.1'")
+            self.assertEqual(db.execute("SELECT COUNT(DISTINCT version) FROM hosts").fetchone(), (2,))
+            check_versions("first")
+            db.execute("UPDATE hosts SET version='next' WHERE ip='192.0.2.2'")
+            db.commit()
+            check_versions("next")
+            db.execute("UPDATE hosts SET version='aborted'")
+            db.rollback()
+            check_versions("next")
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
     def test_existing_sidecars(self):
         for suffix in ("-journal", "-wal", "-shm"):
             sidecar = self.data / ("watchlist.db" + suffix)
