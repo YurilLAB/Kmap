@@ -101,6 +101,12 @@ inline FILE *StoreOutput::open_file(const char *path, const char *data_dir,
     while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.pop_back();
   }
   destination.replace_filename(name);
+#else
+  // Reserve ASCII database names across case-sensitive and insensitive
+  // volumes. A catalog may later be copied to a different filesystem.
+  auto name = destination.filename().native();
+  for (char &c : name)
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
 #endif
   std::vector<std::string> inputs;
   auto protect = [&](const std::string &base) {
@@ -117,7 +123,10 @@ inline FILE *StoreOutput::open_file(const char *path, const char *data_dir,
 #ifdef WIN32
     const bool same = CompareStringOrdinal(destination.c_str(), -1, reserved.c_str(), -1, TRUE) == CSTR_EQUAL;
 #else
-    const bool same = destination == reserved;
+    const bool same = name == reserved.filename().native() &&
+        (destination.parent_path() == directory ||
+         std::filesystem::equivalent(destination.parent_path(), directory, path_error));
+    if (path_error) { error = path_error.message(); return nullptr; }
 #endif
     if (same) { error = "output aliases a store file: " + reserved.string(); return nullptr; }
   }

@@ -456,21 +456,18 @@ static std::string format_result_json(const std::string &ip, int port,
   return oss.str();
 }
 
-/* Bind all filter values to a prepared statement */
-static void bind_filter(sqlite3_stmt *stmt, const QueryFilter &f) {
+/* Do not execute a partial filter. A failed text bind can otherwise
+   leave NULL in the statement and turn a real match into a false zero. */
+static int bind_filter(sqlite3_stmt *stmt, const QueryFilter &f) {
   int idx = 1;
   for (const auto &b : f.binds) {
-    switch (b.type) {
-      case QueryFilter::BTEXT:
-        sqlite3_bind_text(stmt, idx, b.text_val.c_str(), -1,
-                          SQLITE_TRANSIENT);
-        break;
-      case QueryFilter::BINT:
-        sqlite3_bind_int64(stmt, idx, b.int_val);
-        break;
-    }
-    idx++;
+    const int rc = b.type == QueryFilter::BTEXT
+        ? sqlite3_bind_text(stmt, idx, b.text_val.c_str(), -1, SQLITE_TRANSIENT)
+        : sqlite3_bind_int64(stmt, idx, b.int_val);
+    if (rc != SQLITE_OK) return rc;
+    ++idx;
   }
+  return SQLITE_OK;
 }
 
 /* -----------------------------------------------------------------------
@@ -485,45 +482,35 @@ static std::string format_result(const std::string &ip, int port,
                                  const std::string &version,
                                  const CveMetadata &cves,
                                  const std::vector<std::string> &tags) {
-  std::ostringstream oss;
+  // Build the report line once. Padding uses the same byte width as
+  // previous versions, with a two-space gap for long addresses.
+  std::string line;
+  line.reserve(32); // Address column and a short service name.
+  line += kmap_single_line_text(ip);
+  line += ':';
+  line += std::to_string(port);
+  line += '/';
+  line += kmap_single_line_text(proto);
+  line.append(line.size() < 24 ? 24 - line.size() : 2, ' ');
+  line += service.empty() ? "unknown" : kmap_single_line_text(service);
 
-  /* IP:port/proto */
-  oss << kmap_single_line_text(ip) << ":" << port << "/" << kmap_single_line_text(proto);
-
-  /* Pad to at least 24 chars for alignment */
-  std::string addr = oss.str();
-  oss.str("");
-  oss << addr;
-  if (addr.size() < 24)
-    oss << std::string(24 - addr.size(), ' ');
-  else
-    oss << "  ";
-
-  /* Service */
-  if (!service.empty())
-    oss << kmap_single_line_text(service);
-  else
-    oss << "unknown";
-
-  /* Version */
-  if (!version.empty())
-    oss << "  " << kmap_single_line_text(version);
-
-  /* First CVE summary */
-  if (!cves.first_summary.empty())
-    oss << "  " << kmap_single_line_text(cves.first_summary);
-
-  /* Tags, bracketed: [self-signed, cloud, kev] */
-  if (!tags.empty()) {
-    oss << "  [";
-    for (size_t i = 0; i < tags.size(); i++) {
-      if (i) oss << ", ";
-      oss << tags[i];
-    }
-    oss << "]";
+  if (!version.empty()) {
+    line += "  ";
+    line += kmap_single_line_text(version);
   }
-
-  return oss.str();
+  if (!cves.first_summary.empty()) {
+    line += "  ";
+    line += kmap_single_line_text(cves.first_summary);
+  }
+  if (!tags.empty()) {
+    line += "  [";
+    for (size_t i = 0; i < tags.size(); i++) {
+      if (i) line += ", ";
+      line += tags[i];
+    }
+    line += ']';
+  }
+  return line;
 }
 
 /* -----------------------------------------------------------------------
@@ -736,7 +723,14 @@ int run_net_query(const char *data_dir,
       return;
     }
 
-    bind_filter(stmt, filter);
+    const int bind_rc = bind_filter(stmt, filter);
+    if (bind_rc != SQLITE_OK) {
+      log_write(LOG_STDERR, "net-query: ERROR: cannot bind filter for %s: %s\n",
+                db_path.c_str(), sqlite3_errstr(bind_rc));
+      sqlite3_finalize(stmt);
+      failed = true;
+      return;
+    }
 
     int step_result;
     while ((step_result = sqlite3_step(stmt)) == SQLITE_ROW) {

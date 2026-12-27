@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks of catalog file publication and saved-data CLI diagnostics."""
+from argparse import Namespace
 from contextlib import closing
 import json
 import os
@@ -9,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from query_smoke import write_store
+from query_performance import Driver
+from query_smoke import CVES, write_store
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,6 +196,22 @@ class CatalogFiles(unittest.TestCase):
         self.assertEqual(json.loads(self.output.read_bytes()), [])
         self.assertEqual(list(self.data.iterdir()), [self.output])
 
+    def test_text_layout(self):
+        write_store(self.store, [("192.0.2.1", 100, "inventory", 200),
+                                 ("192.0.2.15", 101, "", 200),
+                                 ("192.0.2.22", 100, "inventory", 200)])
+        with closing(sqlite3.connect(self.store)) as db:
+            db.execute("UPDATE hosts SET version=?, cves=? WHERE ip='192.0.2.1'",
+                       ("Café", json.dumps(CVES)))
+            db.execute("UPDATE hosts SET proto='example-long' WHERE ip='192.0.2.22'")
+            db.commit()
+        self.invoke("--net-query", "--nq-output", self.output)
+        self.assertEqual(self.output.read_text(encoding="utf-8"), (
+            "192.0.2.1:100/tcp       inventory  Café  CVE-2000-0001 (CVSS:7.5)  [vuln]\n"
+            "192.0.2.15:101/tcp      unknown\n"
+            "192.0.2.22:100/example-long  inventory\n"
+        ))
+
     def test_saved_text(self):
         service = "inventory\nsecond\trow\x1b[31m"
         version = "Café\r\nβ\x00end"
@@ -240,14 +259,59 @@ class CatalogFiles(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 self.assertIn(b"error", result.stderr.lower())
 
+    def test_portable_catalog_names(self):
+        # An uppercase report copied to FAT or a case-insensitive home
+        # directory can otherwise become a database or its journal.
+        other = self.data / "reports"
+        other.mkdir()
+        for name in ("WATCHLIST.DB", "WatchList.DB-WaL", "SHARD_024.DB", "TOPO.DB-JOURNAL"):
+            for mode in MODES:
+                with self.subTest(name=name, mode=mode[0]):
+                    result = self.invoke(*mode, name, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertFalse((self.data / name).exists())
+        # Reserve the names only in the selected catalog.
+        self.invoke(*MODES[0], other / "WATCHLIST.DB")
+        self.assertEqual(json.loads((other / "WATCHLIST.DB").read_bytes()), [])
+
     @unittest.skipUnless(os.name == "nt", "Win32 filename aliases")
     def test_windows_aliases(self):
-        for name in ("WATCHLIST.DB", "watchlist.db.", "watchlist.db ", "watchlist.db::$DATA"):
+        for name in ("watchlist.db.", "watchlist.db ", "watchlist.db::$DATA"):
             for mode in MODES:
                 with self.subTest(name=name, mode=mode[0]):
                     result = self.invoke(*mode, name, success=False)
                     self.assertIn(b"aliases a store file", result.stderr)
                     self.assertFalse(self.store.exists())
+
+    def test_benchmark_timeout(self):
+        # A blocked, owned interpreter has no SQLite or network dependencies.
+        driver = Driver(Namespace(binary=Path(sys.executable), artifacts=self.data / "timeout",
+                                  phase="benchmark", budget_seconds=1))
+        with self.assertRaisesRegex(TimeoutError, "child exceeded deadline"):
+            driver.run("blocked", ["-c", "import threading; threading.Event().wait(15)"])
+
+    def test_benchmark_rejects_stale_exports(self):
+        for workload in ("export", "text-export"):
+            with self.subTest(workload=workload):
+                params = dict(binary=BINARY, artifacts=self.data / workload,
+                              sizes=[4], repeats=1, budget_seconds=30)
+                Driver(Namespace(phase="prepare", **params)).prepare()
+                driver = Driver(Namespace(phase="benchmark", **params))
+                run = driver.run
+                stale = f"4-{workload}-1"
+
+                def skip_one_write(name, flags, data):
+                    # Exit successfully without updating the warm-up report.
+                    if name == stale:
+                        return run(name, ["--version"])
+                    return run(name, flags, data)
+
+                with patch.object(driver, "run", side_effect=skip_one_write):
+                    self.assertEqual(driver.benchmark(), 1)
+                last = driver.records[-1]
+                self.assertEqual(last["name"], stale)
+                self.assertEqual(last["returncode"], 0)
+                self.assertIn("did not replace", last["failure"])
 
     def test_data_help(self):
         self.assertIn(b"--help-data", self.invoke("--help").stdout)

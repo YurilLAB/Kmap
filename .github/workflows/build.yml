@@ -165,10 +165,15 @@ jobs:
           make install DESTDIR=/tmp
           tree /tmp/usr
 
-      - name: Saved-data CLI and report preservation (offline)
+      - name: Saved data and progress output (offline)
         if: startsWith(matrix.name,'macos') || startsWith(matrix.name,'ubuntu')
-        timeout-minutes: 2
-        run: python3 tests/catalog_files.py ./kmap -v
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          python3 tests/catalog_files.py ./kmap -v
+          make tests/progress_output_test
+          TZ=UTC ./tests/progress_output_test
+          TZ=Asia/Kathmandu ./tests/progress_output_test
 
       - name: Start FreeBSD VM
         if: startsWith(matrix.name,'freebsd')

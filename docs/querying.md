@@ -35,12 +35,19 @@ kmap --data-dir kmap-data --search "inventory"
 
 ## Keep the catalog and reports separate
 
+Keep the live catalog on a local disk. SQLite's [write-ahead log](https://sqlite.org/wal.html#overview)
+uses shared memory on one computer. For a NAS or router storage, transfer
+a completed export as described in the [home inventory guide](home-inventory.md#where-to-keep-the-catalog).
+
 Use a dedicated report name. Kmap reserves the 32 shard names, `watchlist.db`,
 `topo.db` and their SQLite `-wal`, `-shm` and `-journal` files even when
-absent. Existing file aliases, including hard links, are checked too. Keep
-the directory and its links stable while exporting. Opening a legacy catalog
-can upgrade its schema. For a backup, close all writers and copy the catalog
-together with its [SQLite WAL files](https://sqlite.org/wal.html#the_wal_file).
+absent. The names are reserved in any letter case inside the selected
+catalog so a report cannot turn into a database when copied to a drive
+such as FAT32. Kmap also checks existing file aliases, including hard links.
+Keep the directory and its links stable while exporting. Opening a legacy catalog
+can upgrade its schema. For a file-level backup, close all applications using
+the catalog and copy the entire directory together with any
+[SQLite WAL files](https://sqlite.org/wal.html#the_wal_file).
 An export contains selected records and cannot restore a complete catalog.
 
 For query, search, cluster, entity graph and topology exports, Kmap writes a

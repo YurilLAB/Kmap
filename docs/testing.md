@@ -82,7 +82,9 @@ padding at buffer boundaries and repeated rendering. After building it, run
 `tests/progress_output_test` supplies fixed timestamps to the ordinary
 stage meter. It checks terminal durations against both XML timestamps and
 the XML remaining seconds. It also covers invalid samples, early progress,
-clock rollback, rounding and completion without sending traffic.
+clock rollback, rounding and completion without sending traffic. Linux
+and macOS build jobs also run it in UTC and Asia/Kathmandu to check
+local times with a fractional-hour offset.
 
 The Linux help, saved-data help and version checks use GNU `stdbuf` and `/dev/full` to verify
 that both immediate and buffered write failures produce a diagnostic and a
@@ -140,12 +142,16 @@ metadata while retaining real headers and the page title.
 
 `catalog_files.py` runs the built CLI against disposable SQLite files on
 Linux, macOS and Windows. It checks the help examples, command errors,
-empty catalogs, text and JSON handling, watchlist aliases and failed exports.
+empty catalogs, text layout, JSON handling, mixed-case database names,
+watchlist aliases and failed exports.
 POSIX cases cover named pipes, symbolic links, hard links, file modes and
 a forced short write. `export_paths.py` checks the other reserved database paths.
 `tests/net_db_failure_test` forces an error during the final replacement.
 `tests/net_db_bind_test` checks that a successful retry clears an earlier
 search error. Both C++ tests also run under the storage sanitizer harnesses.
+`tests/report_lifetime_test` lowers SQLite's value limit for a structured
+query and checks that a rejected filter preserves the previous count.
+A valid query with zero matches must still replace it.
 
 `query_filters.py` validates stored CVE identifiers, structured numeric metadata,
 JSON formatting variants, malformed input and argument bounds against the actual
@@ -159,13 +165,22 @@ python3 tests/query_performance.py contracts ./kmap --artifacts test-results/que
 python3 tests/query_performance.py benchmark ./kmap --artifacts test-results/query-perf
 ```
 
-The driver checks result parity before accepting timings for deterministic
-1,000/10,000/50,000-row fixtures. It records warmups, repeated wall/CPU timings,
-and owned-child resource measurements where supported. Compare saved baseline
-and candidate runs with the same driver, fixture parameters and machine under
-quiet conditions. Raw records are retained; timing is not a CI threshold and
-does not measure network scanning throughput. Different platforms, disk caches
-and concurrent workloads can change these results.
+The driver checks every result before accepting a timing. The default
+fixtures contain 1,000, 10,000 and 50,000 rows. Workloads cover a JSON
+list, a count, a filtered list and both JSON and text file exports. Before
+each file run, the driver marks the previous report so a stale result
+cannot pass. This setup happens outside the timed interval. CI checks the
+1,000-row fixture and rejects incorrect results without imposing a speed
+threshold.
+
+To compare builds, run all three phases for each binary with a fresh
+artifact directory. Use the same driver, fixture sizes, machine and
+program resources. The driver supplies the checkout as `--datadir` for
+both executables and records the binary and driver hashes, warm-up and
+individual timings. It records child process metrics where supported.
+Compare the median times under quiet conditions. These measurements
+cover saved-data operations only. Disk caches and other workloads can
+affect the results.
 
 `export_paths.py` checks that query, search, graph and topology exports refuse
 store-file destinations. It covers existing and absent database/SQLite sidecar

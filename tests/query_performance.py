@@ -6,6 +6,7 @@ inert database values, never network targets. Prepare/contracts and benchmark
 are separate phases so timing can be coordinated with other work.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -29,7 +30,8 @@ web_headers TEXT, web_paths TEXT, enriched INTEGER DEFAULT 0,
 asn INTEGER DEFAULT 0, country TEXT, PRIMARY KEY(ip,port));"""
 BASE_CVE = {"id": "CVE-2000-0001", "cvss": 7.5, "epss": 0.75, "kev": 1}
 MAX_BYTES = 100 * 1024 * 1024
-BASE_COMMIT = "87c5980571cfaa304eab166372f0b657bef3572f"
+SAMPLE_INTERVAL = 0.005
+RESOURCES = Path(__file__).resolve().parents[1]
 
 
 def digest(path):
@@ -59,6 +61,21 @@ def expected_row(index):
         row["cves"] = [BASE_CVE]
         row["tags"] = ["kev", "vuln"]
     return row
+
+
+def expected_text(rows):
+    """Build the expected text report from the deterministic benchmark rows."""
+    lines = []
+    for row in rows:
+        address = f"{row['ip']}:{row['port']}/{row['proto']}"
+        line = f"{address:<24}{row['service']}"
+        if row.get("cves"):
+            first = row["cves"][0]
+            line += f"  {first['id']} (CVSS:{first['cvss']})"
+        if row.get("tags"):
+            line += f"  [{', '.join(row['tags'])}]"
+        lines.append(line + "\n")
+    return "".join(lines)
 
 
 def fixture(directory, rows):
@@ -171,10 +188,10 @@ class Driver:
         self.fixtures = self.output / "fixtures"
         self.records = []
         self.start = time.monotonic()
-        self.metadata = {"baseline_commit": BASE_COMMIT, "binary": str(self.binary),
+        self.metadata = {"binary": str(self.binary), "resource_directory": str(RESOURCES),
                          "binary_sha256": digest(self.binary), "driver_sha256": digest(__file__),
                          "python": sys.version, "platform": platform.platform(),
-                         "params": vars(args).copy(), "metric_sampling_seconds": 0.005,
+                         "params": vars(args).copy(), "metric_sampling_seconds": SAMPLE_INTERVAL,
                          "metric_scope": "only launched child process; handles are sampled, not a leak proof",
                          "official_api_docs": [
                              "https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes",
@@ -187,33 +204,40 @@ class Driver:
             json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
 
     def run(self, name, flags, data=None):
-        if time.monotonic() - self.start > self.args.budget_seconds:
-            raise TimeoutError("total driver time budget exhausted")
         command = [str(self.binary)]
         if data is not None:
-            command += ["--net-query", "--data-dir", str(data)]
+            # A binary outside the source tree can otherwise skip resource
+            # loading and appear faster than an identical in-tree build.
+            command += ["--datadir", str(RESOURCES), "--net-query", "--data-dir", str(data)]
         command += list(flags)
         out = self.output / (name + ".stdout.log")
         err = self.output / (name + ".stderr.log")
-        started = time.perf_counter()
         metrics = None
         record = {"name": name, "command": command}
         self.records.append(record)
-        with out.open("wb") as stdout, err.open("wb") as stderr:
+        with out.open("wb") as stdout, err.open("wb") as stderr, ThreadPoolExecutor(1) as pool:
+            env = dict(os.environ, LC_ALL="C", KMAP_NO_ASN="1", KMAP_NO_DNS="1")
+            env.pop("KMAP_ARGS", None)
+            budget = min(20, self.args.budget_seconds - (time.monotonic() - self.start))
+            if budget <= 0:
+                raise TimeoutError("total driver time budget exhausted")
+            started = time.perf_counter()
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                       env={**os.environ, "LC_ALL": "C"})
+                                       env=env)
             try:
                 metrics = OwnedProcessMetrics(process.pid)
-                deadline = min(started + 20, started + self.args.budget_seconds - (time.monotonic() - self.start))
-                while process.poll() is None:
+                # Use a blocking wait for exit. Polling the process on the
+                # sampling interval rounded short timings to 5 ms steps.
+                finished = pool.submit(process.wait)
+                while not finished.done():
                     metrics.sample()
-                    if time.perf_counter() > deadline:
-                        process.kill()
-                        process.wait(timeout=5)
+                    remaining = budget - (time.perf_counter() - started)
+                    if remaining <= 0:
                         raise TimeoutError("owned query child exceeded deadline")
-                    time.sleep(0.005)
+                    interval = min(SAMPLE_INTERVAL, remaining) if metrics.handle else remaining
+                    wait([finished], timeout=interval)
+                record["returncode"] = finished.result()
                 metrics.sample()
-                record["returncode"] = process.returncode
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -250,16 +274,21 @@ class Driver:
                                         self.fixtures / directory)
             try:
                 if error:
-                    assert record["returncode"] == 1, f"expected controlled exit1, got {record['returncode']}"
-                    assert re.search(r"error|invalid|range|must|illegal", (out.read_text(errors="replace") + err.read_text(errors="replace")), re.I)
+                    if record["returncode"] != 1:
+                        raise ValueError(f"expected exit 1, got {record['returncode']}")
+                    message = out.read_text(errors="replace") + err.read_text(errors="replace")
+                    if not re.search(r"error|invalid|range|must|illegal", message, re.I):
+                        raise ValueError("missing diagnostic for rejected argument")
                 else:
-                    assert record["returncode"] == 0, f"unexpected exit {record['returncode']}"
+                    if record["returncode"] != 0:
+                        raise ValueError(f"unexpected exit {record['returncode']}")
                     actual = json.loads(out.read_text(encoding="utf-8"))
                     if isinstance(expected, list):
                         actual = [(row["ip"], row["port"]) for row in actual]
-                    assert actual == expected, f"expected {expected!r}; actual {actual!r}"
+                    if actual != expected:
+                        raise ValueError(f"expected {expected!r}, got {actual!r}")
                 record["contract"] = "passed"
-            except (AssertionError, ValueError) as failure:
+            except (OSError, ValueError) as failure:
                 record.update(contract="failed", failure=str(failure))
             cases.append(record)
         identity = lambda nums: [(f"192.0.2.{n}", 443) for n in nums]
@@ -293,32 +322,47 @@ class Driver:
         summaries = []
         for count in self.args.sizes:
             expected = [expected_row(i) for i in range(count)]
+            exports = {"export": self.output / f"{count}-export.json",
+                       "text-export": self.output / f"{count}-export.txt"}
             workloads = [
                 ("full-json", ["--nq-format", "json"], expected),
                 ("count", ["--nq-format", "json", "--nq-count"], {"count": count}),
                 ("filter", ["--nq-format", "json", "--nq-service", "http", "--nq-country", "us"],
                  [row for row in expected if row["country"] == "US" and "http" in row["service"]]),
-                ("export", ["--nq-format", "json", "--nq-output", str(self.output / f"{count}-export.json")], expected),
+                ("export", ["--nq-format", "json"], expected),
+                ("text-export", ["--nq-format", "text"], expected_text(expected)),
             ]
             for workload, options, oracle in workloads:
                 measurements = []
+                target = exports.get(workload)
+                if target:
+                    options = [*options, "--nq-output", str(target)]
                 for repeat in range(self.args.repeats + 1):
+                    # Mark the previous result outside the timed interval.
+                    # A no-op that returns success must fail even after warmup.
+                    if target:
+                        with target.open("ab" if repeat else "xb") as previous:
+                            previous.write(b"\0")
                     name = f"{count}-{workload}-{'warmup' if repeat == 0 else repeat}"
                     record, out, err = self.run(name, options, self.fixtures / str(count))
-                    payload = self.output / f"{count}-export.json" if workload == "export" else out
                     try:
-                        assert record["returncode"] == 0, "nonzero query exit"
-                        actual = json.loads(payload.read_text(encoding="utf-8"))
-                        assert actual == oracle, "full normalized result differs from independent fixture oracle"
+                        if record["returncode"] != 0:
+                            raise ValueError(f"unexpected query exit {record['returncode']}")
+                        data = (target or out).read_text(encoding="utf-8")
+                        if target and data.endswith("\0"):
+                            raise ValueError("export did not replace the previous result")
+                        actual = data if workload == "text-export" else json.loads(data)
+                        if actual != oracle:
+                            raise ValueError("result differs from the independent fixture oracle")
                         record.update(contract="passed", normalized_sha256=normalized_digest(actual), warmup=(repeat == 0))
-                    except (AssertionError, ValueError) as failure:
+                    except (OSError, ValueError) as failure:
                         record.update(contract="failed", failure=str(failure))
                         self.save(status="failed", summaries=summaries)
                         return 1  # Never time/claim success for semantically wrong output.
                     if repeat:
                         measurements.append(record)
-                    # Retain fixtures, digests and one final export, not duplicate
-                    # multi-megabyte successful stdout copies. Failures stay intact.
+                    # Keep the final exports and digests. Remove duplicate
+                    # successful stdout copies. Failures stay intact.
                     out.unlink()
                     if err.stat().st_size == 0:
                         err.unlink()

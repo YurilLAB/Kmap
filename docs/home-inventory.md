@@ -23,6 +23,20 @@ Keep the router firmware current and use a separate guest network where
 appropriate. The [FTC home Wi-Fi guide](https://consumer.ftc.gov/articles/how-secure-your-home-wi-fi-network)
 covers both steps.
 
+## Where to keep the catalog
+
+Keep `--data-dir` on the local drive of the computer running Kmap. Kmap
+requests SQLite [write-ahead logging](https://sqlite.org/wal.html#overview),
+which needs shared memory on a single computer. An Ethernet cable can change
+transfer speed, but the same SQLite restriction applies to a network drive
+over Ethernet and Wi-Fi.
+
+To share an inventory with another device, save a report locally first.
+Check that Kmap exited successfully, then copy the completed report to a
+private folder on the network drive. A failed export can leave the previous
+report in place. See the [catalog and backup guide](querying.md#keep-the-catalog-and-reports-separate)
+before moving the database itself.
+
 ## Compare saved reports
 
 Ndiff reads two Kmap XML reports. A router's device list or CSV export
@@ -52,3 +66,29 @@ runs per configuration, median elapsed time and a 128 MiB address-space
 limit. Large reports and slower storage can give different results. These
 figures cover offline comparisons only and do not estimate network performance
 or represent a specific router or laptop.
+
+### Exporting a saved catalog
+
+In a second Linux x86-64 VM test, a 50,000-row text export took about
+55 ms with either one or four logical CPUs available. The table compares
+the [earlier build](https://github.com/YurilLAB/Kmap/commit/03d45e8edfa30c426bc9a2fd175e3c77d96ace22)
+with the December 2026 report changes. Each pair of exports had identical
+contents.
+
+| Report | Logical CPUs available | Earlier median | Updated median | Updated peak memory |
+|---|---:|---:|---:|---:|
+| Text | 1 | 62.35 ms | 54.99 ms | 22.08 MiB |
+| Text | 4 | 61.43 ms | 54.49 ms | 22.13 MiB |
+| JSON | 1 | 86.16 ms | 88.01 ms | 27.71 MiB |
+| JSON | 4 | 87.09 ms | 88.18 ms | 27.72 MiB |
+
+The test used the [offline query fixtures](testing.md#query-accuracy-and-local-performance),
+local disk, a 256 MiB address-space limit, two warm-ups and 30 timed
+exports per build and configuration. The builds ran in alternating order.
+Timing included process startup and replacement of an existing report.
+Peak memory is the maximum resident set size of the child process.
+The JSON export took about 1–2 ms longer. The updated writer preserves
+the prior file if a read or write fails.
+
+For this fixture, extra CPU cores made little difference. Larger catalogs,
+longer text fields and other storage devices can give different results.

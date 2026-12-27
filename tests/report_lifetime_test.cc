@@ -1,5 +1,5 @@
-// Production-linked presentation ownership regression. No feature engine or
-// network code runs: all attached records below are artificial display values.
+// Production-linked report lifetime and publication regressions.
+// All records are synthetic. No network activity is involved.
 // Link with Kmap's OBJS/LIBS (OBJS excludes main.o), not the scanner entry point.
 #ifdef WIN32
 #include "kmap_winconfig.h"
@@ -7,6 +7,8 @@
 #include "kmap.h"
 #include "Target.h"
 #include "output_json.h"
+#include "net_db.h"
+#include "net_query.h"
 #include "default_creds.h"
 #include "web_recon.h"
 #include "cve_map.h"
@@ -150,6 +152,48 @@ static void snapshot(const fs::path &output) {
   require(read(output) == result, "repeated finalization changed a saved report");
 }
 
+// Apply the limit to the private connection opened by run_net_query.
+static int limit_value_size(sqlite3 *db, char **, const sqlite3_api_routines *) {
+  sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 8192);
+  return SQLITE_OK;
+}
+
+static void query_write_recovery(Files &files) {
+  const std::string dir = files.directory.string();
+  const auto output = files.file("count.json");
+  const std::string report = output.string();
+  sqlite3 *db = net_db_open(files.file("watchlist.db").string());
+  require(db != nullptr, "cannot create query fixture");
+  // The stored text fits. Escaping literal percent signs for LIKE makes
+  // the bound parameter longer than the deliberately lowered limit.
+  const std::string service(4100, '%');
+  bool prepared = net_db_insert_host(db, 0xc0000209u, 100, "tcp", 1) == 1 &&
+      net_db_update_enrichment(db, "192.0.2.9", 100, service.c_str(), nullptr,
+                               "[]", nullptr, nullptr, nullptr, nullptr) == 0;
+  net_db_close(db);
+  require(prepared, "cannot store query fixture");
+
+  auto count = [&](const char *filter) {
+    return run_net_query(dir.c_str(), -1, filter, nullptr, 0, nullptr, nullptr,
+                         nullptr, 0, nullptr, nullptr, report.c_str(), "json",
+                         true, false, 0, nullptr);
+  };
+  require(count(service.c_str()) == 0, "initial count failed");
+  const std::string previous = read(output);
+  require(previous.find("{\"count\":1}") != std::string::npos, "missing fixture row");
+
+  auto callback = reinterpret_cast<void (*)()>(limit_value_size);
+  require(sqlite3_auto_extension(callback) == SQLITE_OK, "cannot install test limit");
+  const int control = count("%%%");
+  const int rc = count(service.c_str());
+  require(sqlite3_cancel_auto_extension(callback) == 1, "cannot remove test limit");
+  require(control == 0, "the test limit blocked a small query");
+  require(rc == 1, "a failed filter binding was reported as success");
+  require(read(output) == previous, "a failed filter replaced the previous count");
+  require(count("missing") == 0 && read(output).find("{\"count\":0}") != std::string::npos,
+          "a valid empty query did not replace the previous count");
+}
+
 int main() {
   try {
     Files files;
@@ -174,6 +218,7 @@ int main() {
     require(report_finalize(), "report did not recover after output failure");
     require(read(recovered).find("127.0.0.") == std::string::npos,
             "failed output left stale host records");
+    query_write_recovery(files);
     files.preserve = false;
     std::cout << "report ownership: two formats, six released attributes, reset/error recovery passed\n";
     return 0;

@@ -118,6 +118,15 @@ jobs:
         timeout-minutes: 2
         run: python3 tests/catalog_files.py ./kmap -v
 
+      - name: Check saved-data benchmark results on 1,000 rows
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for phase in prepare contracts benchmark; do
+            python3 tests/query_performance.py "$phase" ./kmap --sizes 1000 \
+              --artifacts test-results/query-benchmark
+          done
+
       - name: Offline query smoke (isolated legacy SQLite fixtures)
         run: python3 tests/query_smoke.py ./kmap --artifacts test-results/query
 
