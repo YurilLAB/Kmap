@@ -92,10 +92,26 @@ nonzero exit status. They also compare the short and long option aliases.
 
 The offline Ndiff tests run without an installed package. You can also use
 `(cd ndiff && python3 ndifftest.py)` before configuring Kmap. The suite
-checks declared XML encodings, UTF-8 output under different stdout encodings,
-verbose self-comparisons, multiple results, invalid input and exit status 2
-on I/O errors. The suite skips the write failure test when `/dev/full` is
-unavailable.
+checks XML encodings, control characters, missing fields, transactional
+reloads, text and XML comparisons, standard input and all three exit codes.
+A large-record test verifies that the writer emits the first entry before
+visiting the last. It avoids hardware-dependent timing and memory limits.
+
+The compatibility jobs on Python 3.10 and 3.14 build a source archive,
+build a wheel from it, install the wheel and exercise the installed command
+outside the checkout. They run the suite with and without Python optimization.
+The jobs install `lxml` to validate output against [ndiff.dtd](../ndiff/docs/ndiff.dtd)
+for every pair of bundled and synthetic reports in both verbosity modes.
+Local runs skip this check if `lxml` is unavailable. The write failure check
+requires `/dev/full`. To reproduce the package checks in a virtual environment, run
+
+```sh
+python -m pip install build 'lxml>=5,<7'
+python -m build ndiff
+python -m pip install --force-reinstall --no-deps ndiff/dist/*.whl
+ndiff --quiet ndiff/test-scans/empty.xml ndiff/test-scans/empty.xml
+(cd ndiff && python ndifftest.py && python -O ndifftest.py)
+```
 
 The critical-state regressions also exercise the actual checkpoint, work-ownership,
 worker-joining and persistence-ordering helpers. They pause a claimed job before
@@ -143,12 +159,22 @@ metadata while retaining real headers and the page title.
 `catalog_files.py` runs the built CLI against disposable SQLite files on
 Linux, macOS and Windows. It checks the help examples, command errors,
 empty catalogs, text and JSON layout, Unicode line breaks, mixed-case database
-names, watchlist aliases and failed exports. POSIX cases cover named pipes,
+names, watchlist aliases and failed exports. It compares stdout with file
+contents, checks repeated and missing option values, and verifies that
+incompatible output flags preserve existing files. POSIX cases cover named pipes,
 links, permission failures and retries, file modes and a forced short write.
 They also keep a second SQLite connection open while testing that a linked
 database's WAL and shared memory files survive a rejected export. Broken
 links must fail without creating a replacement database. `export_paths.py`
 checks other reserved paths.
+
+The Linux unit job runs the repeated-option test again with GCC LeakSanitizer
+loaded into the Kmap child process. To reproduce it on Linux with liblsan
+installed, run
+
+```sh
+KMAP_TEST_LSAN=1 python3 tests/catalog_files.py ./kmap CatalogFiles.test_repeated_options_use_last_value -v
+```
 
 A separate test updates two rows in a WAL database while both saved-data
 commands read it. Neither reader should see an uncommitted half-update.

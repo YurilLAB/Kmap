@@ -26,6 +26,9 @@ stamp-h1
 /ncat/test/test-uri
 /ncat/test/test-wildcard
 /ndiff/build/
+/ndiff/dist/
+/ndiff/ndiff.egg-info/
+/ndiff/__pycache__/
 /kmap
 /kmap_config.h
 /nping/nping

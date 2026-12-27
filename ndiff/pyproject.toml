@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ndiff"
-license = {text = "Kmap License (https://kmap.org/book/man-legal.html)"}
+license = "LicenseRef-Kmap-0.95"
+license-files = ["LICENSE"]
 dynamic = ["version"]
 authors = [{name = "The Kmap Project"}]
 description = "Kmap scan diff tool"
@@ -13,8 +14,8 @@ readme = {file = "README", content-type = "text/plain"}
 [project.urls]
 Homepage = "https://kmap.org/ndiff/"
 Documentation = "https://kmap.org/book/ndiff-man.html"
-Repository = "https://github.com/kmap/kmap.git"
-Issues = "https://github.com/kmap/kmap/issues"
+Repository = "https://github.com/YurilLAB/Kmap"
+Issues = "https://github.com/YurilLAB/Kmap/issues"
 Changelog = "https://kmap.org/changelog"
 
 [project.scripts]

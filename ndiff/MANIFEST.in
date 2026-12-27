@@ -1,0 +1,5 @@
+# setuptools reads this file for the version when building from an sdist.
+include Version.py
+include docs/ndiff.1 docs/ndiff.xml docs/ndiff.dtd
+include ndifftest.py scripts/ndiff
+include test-scans/*.xml

@@ -33,6 +33,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ndiff:
+    name: Offline Ndiff package and XML (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build a wheel from the source distribution
+        run: |
+          python -m pip install build 'lxml>=5,<7'
+          python -m build ndiff
+          python -m pip install --force-reinstall --no-deps ndiff/dist/*.whl
+      - name: Exercise the installed entry point away from the source tree
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          samples="$GITHUB_WORKSPACE/ndiff/test-scans"
+          ndiff -q "$samples/empty.xml" "$samples/empty.xml"
+          status=0
+          ndiff --xml "$samples/empty.xml" - < "$samples/simple.xml" > changes.xml || status=$?
+          test "$status" = 1
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from lxml import etree
+          import ndiff
+          source = Path(os.environ["GITHUB_WORKSPACE"]) / "ndiff"
+          if Path(ndiff.__file__).read_bytes() != (source / "ndiff.py").read_bytes():
+              raise RuntimeError("Installed Ndiff differs from the checked-out module")
+          schema = source / "docs/ndiff.dtd"
+          etree.DTD(str(schema)).assertValid(etree.parse("changes.xml"))
+          PY
+      - name: Check comparison, streaming, error paths and the XML schema
+        working-directory: ndiff
+        run: |
+          timeout 90 python -W error::ResourceWarning ndifftest.py
+          timeout 90 python -O -W error::ResourceWarning ndifftest.py
+
   unit-tests:
     name: build + make check-kmap + hardening
     runs-on: ubuntu-latest
@@ -117,6 +161,11 @@ jobs:
       - name: Saved-data CLI, failed writes and report preservation
         timeout-minutes: 2
         run: python3 tests/catalog_files.py ./kmap -v
+
+      - name: Check repeated saved-data options under LeakSanitizer
+        env:
+          KMAP_TEST_LSAN: "1"
+        run: python3 tests/catalog_files.py ./kmap CatalogFiles.test_repeated_options_use_last_value -v
 
       - name: Check saved-data benchmark results on 1,000 rows
         timeout-minutes: 2
