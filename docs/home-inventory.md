@@ -51,6 +51,12 @@ Exit status **0** means no compared changes, **1** means differences, and
 **2** means an error. Check stderr for warnings about skipped data. Keep
 reports private because they can contain device names and network details.
 
+Use `--quiet` when a script only needs the exit status. If one input comes
+from a pipe, use `-` in its place. [Ndiff's guide](../ndiff/README)
+covers the options and error handling. Ndiff keeps both inputs in memory
+for sorting and emits XML incrementally, so the space needed still depends
+on the size and contents of both reports.
+
 ## How much hardware helps?
 
 A small offline comparison is a good first task for an existing laptop.
@@ -66,6 +72,27 @@ runs per configuration, median elapsed time and a 128 MiB address-space
 limit. Large reports and slower storage can give different results. These
 figures cover offline comparisons only and do not estimate network performance
 or represent a specific router or laptop.
+
+### Comparing larger XML reports
+
+On one logical CPU, the biggest improvement came from writing each XML
+entry as it was visited. The following medians compare the
+[previous reader and writer](https://github.com/YurilLAB/Kmap/commit/10e00f496c5130c4e8e3aaf2626d6d1d2126f18d)
+with this version on the same synthetic input files.
+
+| Reports compared | Output | Earlier time | Updated time | Earlier peak RSS | Updated peak RSS |
+|---|---|---:|---:|---:|---:|
+| One device with 15,000 entries in both | Verbose XML | 794 ms | 252 ms | 97.6 MiB | 34.7 MiB |
+| Empty report and one device with 15,000 entries | XML | 722 ms | 202 ms | 92.1 MiB | 32.5 MiB |
+| 2,500 devices with six entries each in both | Text | 243 ms | 197 ms | 39.5 MiB | 33.5 MiB |
+| 30,000 named devices without ports in both | Text | 441 ms | 391 ms | 59.1 MiB | 56.2 MiB |
+
+Each run started a fresh Python 3.12 process on Linux x86-64 and wrote a
+local file. The comparison used one warm-up and 12 timed pairs per case
+with alternating run order. Peak RSS measures resident memory. Every
+timed pair had matching output bytes and exit status. The first two cases
+also completed under a separate 72 MiB address-space limit that stopped
+the earlier writer. Memory requirements can vary with Python version and report contents.
 
 ### Exporting a saved catalog
 

@@ -1,56 +1,68 @@
 Ndiff
 
-Ndiff is a tool to aid in the comparison of Kmap scans. Specifically, it
-takes two Kmap XML output files and prints the differences between them.
-It is capable of showing changes in host states (up or down), port
-states (open, closed, etc.), script results, and changes in service and
-OS detection.
+Ndiff compares two saved Kmap XML reports. It reads local files or standard
+input. It compares host and port states, addresses, names, service versions
+and tunnels, OS matches, summary counts and script output.
 
-To install, run (as root)
-	python setup.py install
-It's also possible to run the program from within the distribution
-without installing it.
+From the root of the Kmap checkout, try the included examples with Python 3.
 
-Use "ndiff --help" for usage instructions.
+    python3 ndiff/ndiff.py --help
+    python3 ndiff/ndiff.py ndiff/test-scans/simple.xml ndiff/test-scans/complex.xml
 
-Here is a sample of the output:
+To install the command in an active virtual environment, run
 
-$ ./ndiff test-scans/random-1.xml test-scans/random-2.xml
--Kmap 4.85BETA4 at 2009-03-24 17:34
-+Kmap 4.85BETA4 at 2009-03-25 16:35
+    python3 -m pip install ./ndiff
 
- 10.137.81.38:
- OS details:
-   FreeBSD 6.2-RELEASE
-   Apple AirPort Extreme WAP v7.3.2
-+  APC Network Management Card (AOS 3.3.5)
-+  Apple iPod touch audio player (iPhone OS 2.1)
+Using the command
 
-+10.181.218.66:
-+Host is up.
-+Not shown: 998 closed ports
-+PORT     STATE    SERVICE    VERSION
-+222/tcp  open     rsh-spx
-+8080/tcp filtered http-proxy
+    ndiff before.xml after.xml
+    ndiff --verbose before.xml after.xml
+    ndiff --xml before.xml - < after.xml > changes.xml
+    ndiff --quiet before.xml after.xml
 
--bpdygf-130.example.com (10.188.226.230):
--Host is up.
--Not shown: 1000 filtered ports
+The first file is the baseline. In text output a minus sign marks an old
+value and a plus sign marks a new one. Use -v or --verbose to include
+unchanged records. If a formatted service name or version hides a change,
+Ndiff shows the individual fields. Single-line fields display embedded
+control characters as escapes. Script output can span multiple lines.
 
- ysqxnovik-508.example.com (10.253.52.142):
- PORT     STATE  SERVICE    VERSION
-+1503/tcp closed imtc-mcs
--4567/tcp open   tcpwrapped
--OS details:
--  HP 4000M ProCurve switch (J4121A)
--  Nortel 5530 Ethernet Routing Switch
--  Nortel 5520 Ethernet Routing Switch
--  Sun StorageTek 6140 NAS device
--  FreeBSD 6.2-RELEASE
+Use - for either input, once. Use ./- to read a file literally named -,
+or put -- before filenames that begin with a dash. XML input follows the
+encoding declaration or byte order mark. XML output is UTF-8 and preserves
+tabs, line feeds and carriage returns in attributes. Use a separate output
+file because shell redirection can truncate an input before Ndiff starts.
 
+Exit status
 
-Use -v or --verbose to see all hosts and ports, not just those that have
-changed.
+    0   No compared data changed. Header differences alone can appear.
+    1   At least one compared record changed.
+    2   Invalid arguments, input or output error.
+
+The -q or --quiet option checks both inputs and writes no report. Warnings
+and errors still go to stderr. Use it without -v, --xml or --text.
+In a shell where a nonzero status stops the script, handle 1 explicitly.
+
+    status=0
+    ndiff -q before.xml after.xml || status=$?
+    case "$status" in
+        0) echo "No changes" ;;
+        1) echo "Reports differ" ;;
+        *) echo "Comparison failed" >&2; exit "$status" ;;
+    esac
+
+Input and memory
+
+Ndiff matches records by their first sorted address and hostname. It needs
+at least one of these to compare a host. Missing states are shown as unknown
+with a warning. The reader ignores host hints and rejects misplaced
+containers. The comparison covers the fields listed at the top of this guide.
+
+Both input reports are kept in memory for sorting. Ndiff writes XML as it
+visits each record and prints aligned text one row at a time after computing
+column widths. A failed comparison may leave partial output. Check the exit
+status before using a redirected report.
+
+History
 
 Ndiff started as a project by Michael Pattrick <mpattrick@rhinovirus.org>
 during the 2008 Google Summer of Code. Michael designed the program and

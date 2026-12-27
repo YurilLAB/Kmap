@@ -118,6 +118,11 @@ The [query guide](docs/querying.md#choose-a-saved-data-command) covers
 export safety and error handling. The [progress guide](docs/troubleshooting.md#reading-the-progress-estimate)
 explains the stage estimate and its XML fields.
 
+To compare two saved XML reports, run
+`python3 ndiff/ndiff.py before.xml after.xml`. Use `--quiet` in scripts.
+[Ndiff's guide](ndiff/README) explains standard input, output formats and
+the difference between a change and an error.
+
 Refresh vulnerability data with [update_cves.py](scripts/update_cves.py) and
 [update_epss_kev.py](scripts/update_epss_kev.py), or import local records with
 `--import-cves`. Refresh scripts require Python and network access.

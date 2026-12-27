@@ -33,9 +33,9 @@ unchanged.
     <hostdiff>
         <host>
             <hostnames>
-                <hostname name="abc.example.com/>
+                <hostname name="abc.example.com"/>
                 <b>
-                    <hostname name="xyz.example.com/>
+                    <hostname name="xyz.example.com"/>
                 </b>
             </hostnames>
             <ports>
@@ -61,9 +61,9 @@ unchanged.
 
 <!-- Parameter entities defining "data types" used in the rest of the
      DTD. -->
-<!ENTITY % host-state "(unknown | up | down)">
+<!ENTITY % host-state "(unknown | up | down | skipped)">
 <!ENTITY % address-type "(ipv4 | ipv6 | mac)">
-<!ENTITY % protocol "(ip | tcp | udp)">
+<!ENTITY % protocol "(ip | tcp | udp | sctp)">
 <!ENTITY % port-state "CDATA">
 
 <!ELEMENT kmapdiff (scandiff)>
@@ -71,18 +71,18 @@ unchanged.
 version 0, which was rather different. -->
 <!ATTLIST kmapdiff version CDATA #IMPLIED>
 
-<!ELEMENT scandiff (prescript | hostdiff | host | postscript | (a, b?) | b)*>
+<!ELEMENT scandiff (kmaprun | prescript | hostdiff | host | postscript | a | b)*>
 
 <!ELEMENT kmaprun EMPTY>
 <!ATTLIST kmaprun
-    scanner CDATA #REQUIRED
+    scanner CDATA #IMPLIED
     args CDATA #IMPLIED
     start CDATA #IMPLIED
     startstr CDATA #IMPLIED
-    version CDATA #REQUIRED>
+    version CDATA #IMPLIED>
 
-<!ELEMENT prescript (script* | (a, b?) | b)>
-<!ELEMENT postscript (script* | (a, b?) | b)>
+<!ELEMENT prescript (script | a | b)*>
+<!ELEMENT postscript (script | a | b)*>
 
 <!ELEMENT hostdiff (host | (a, b?) | b)>
 
@@ -134,6 +134,8 @@ version 0, which was rather different. -->
 
 <!ELEMENT hostscript (script | a | b)*>
 
-<!ENTITY % diff-elem "(kmaprun | prescript | postscript | host | status | address | hostname | extraports* | port | state | service | script | os | osmatch* | hostscript)">
+<!-- A side can be empty when the other side supplies the only service
+     or summary. Several addresses, names or OS matches can change together. -->
+<!ENTITY % diff-elem "(kmaprun | prescript | postscript | host | status | address+ | hostname+ | extraports+ | port | state | service | script | os | osmatch+ | hostscript)?">
 <!ELEMENT a %diff-elem;>
 <!ELEMENT b %diff-elem;>

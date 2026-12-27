@@ -2,12 +2,12 @@
 .\"     Title: ndiff
 .\"    Author: [see the "Authors" section]
 .\" Generator: DocBook XSL Stylesheets v1.79.1 <http://docbook.sf.net/>
-.\"      Date: 03/27/2026
+.\"      Date: 2026-12-27
 .\"    Manual: User Commands
 .\"    Source: Ndiff
 .\"  Language: English
 .\"
-.TH "NDIFF" "1" "03/27/2026" "Ndiff" "User Commands"
+.TH "NDIFF" "1" "2026-12-27" "Ndiff" "User Commands"
 .\" -----------------------------------------------------------------
 .\" * Define some portability stuff
 .\" -----------------------------------------------------------------
@@ -33,7 +33,6 @@ ndiff \- Utility to compare the results of Kmap scans
 .HP \w'\fBndiff\fR\ 'u
 \fBndiff\fR [\fIoptions\fR] {\fIa\&.xml\fR} {\fIb\&.xml\fR}
 .SH "DESCRIPTION"
-.PP
 Ndiff is a tool to aid in the comparison of Kmap scans\&. It takes two Kmap XML output files and prints the differences between them\&. The differences observed are:
 .sp
 .RS 4
@@ -97,7 +96,6 @@ Ndiff, like the standard
 \fBdiff\fR
 utility, compares two scans at a time\&.
 .SH "OPTIONS SUMMARY"
-.PP
 \fB\-h\fR, \fB\-\-help\fR
 .RS 4
 Show a help message and exit\&.
@@ -108,6 +106,15 @@ Show a help message and exit\&.
 Include all hosts and ports in the output, not only those that have changed\&.
 .RE
 .PP
+\fB\-q\fR, \fB\-\-quiet\fR
+.RS 4
+Check both reports and return the comparison status without writing output\&. Warnings and errors still go to standard error\&. Use this option without
+\fB\-\-verbose\fR,
+\fB\-\-text\fR
+or
+\fB\-\-xml\fR\&.
+.RE
+.PP
 \fB\-\-text\fR
 .RS 4
 Write output in human\-readable text format\&.
@@ -115,14 +122,18 @@ Write output in human\-readable text format\&.
 .PP
 \fB\-\-xml\fR
 .RS 4
-Write output in machine\-readable XML format\&. The document structure is defined in the file
+Write UTF\-8 XML\&. Numeric character references preserve tabs and line breaks in attributes\&. The document structure is defined in
 ndiff\&.dtd
 included in the distribution\&.
 .RE
 .PP
-Any other arguments are taken to be the names of Kmap XML output files\&. There must be exactly two\&.
+Give the earlier Kmap XML report first, followed by the later report\&. Use
+\-
+for either input to read from standard input\&. Use
+\&./\-
+for a file named
+\-\&. Both reports are read before writing output\&. Choose a separate file for redirection so that the shell cannot truncate an input\&.
 .SH "EXAMPLE"
-.PP
 Let\*(Aqs use Ndiff to compare the output of two Kmap scans that use different options\&. In the first, we\*(Aqll do a fast scan (\fB\-F\fR), which scans fewer ports for speed\&. In the second, we\*(Aqll scan the larger default set of ports, and run an NSE script\&.
 .sp
 .if n \{\
@@ -169,7 +180,6 @@ The
 \fB\-\-verbose\fR) option to Ndiff made it show even the ports that didn\*(Aqt change, like 22 and 25\&. Without
 \fB\-v\fR, they would not have been shown\&.
 .SH "OUTPUT"
-.PP
 There are two output modes: text and XML\&. Text output is the default, and can also be selected with the
 \fB\-\-text\fR
 option\&. Text output resembles a unified diff of Kmap\*(Aqs normal terminal output\&. Each line is preceded by a character indicating whether and how it changed\&.
@@ -327,7 +337,6 @@ without a corresponding
 .RE
 .\}
 .SH "PERIODIC DIFFS"
-.PP
 Using Kmap, Ndiff, cron, and a shell script, it\*(Aqs possible to scan a network daily and get email reports of the state of the network and changes since the previous scan\&.
 Example\ \&3
 shows the script that ties it together\&.
@@ -372,8 +381,7 @@ If the script is saved as
 .\}
 .sp
 .SH "EXIT CODE"
-.PP
-The exit code indicates whether the scans are equal\&.
+The exit code reflects changes to the compared records\&. Differences in report headers alone can appear in the output with exit code 0\&.
 .sp
 .RS 4
 .ie n \{\
@@ -383,7 +391,7 @@ The exit code indicates whether the scans are equal\&.
 .sp -1
 .IP \(bu 2.3
 .\}
-0 means that the scans are the same in all the aspects Ndiff knows about\&.
+0 means that no compared records changed\&.
 .RE
 .sp
 .RS 4
@@ -394,7 +402,7 @@ The exit code indicates whether the scans are equal\&.
 .sp -1
 .IP \(bu 2.3
 .\}
-1 means that the scans differ\&.
+1 means that at least one record changed\&.
 .RE
 .sp
 .RS 4
@@ -405,29 +413,25 @@ The exit code indicates whether the scans are equal\&.
 .sp -1
 .IP \(bu 2.3
 .\}
-2 indicates a runtime error, such as the failure to open a file\&.
+2 indicates invalid arguments, invalid input or a read or write error\&.
 .RE
 .sp
 .SH "BUGS"
-.PP
 Report bugs to the
 kmap\-dev
 mailing list at
 <dev@kmap\&.org>\&.
 .SH "HISTORY"
-.PP
 Ndiff started as a project by Michael Pattrick during the 2008 Google Summer of Code\&. Michael designed the program and led the discussion of its output formats\&. He wrote versions of the program in Perl and C++, but the summer ended shortly after it was decided to rewrite the program in Python for the sake of Windows (and Zekmap) compatibility\&. This Python version was written by David Fifield\&. James Levine
 \m[blue]\fBreleased\fR\m[]\&\s-2\u[1]\d\s+2
 a Perl script named Ndiff with similar functionality in 2000\&.
 .SH "AUTHORS"
-.PP
 David Fifield
 <david@bamsoftware\&.com>
 .PP
 Michael Pattrick
 <mpattrick@rhinovirus\&.org>
 .SH "WEB SITE"
-.PP
 \m[blue]\fB\%https://github.com/YurilLAB/Kmap/ndiff/\fR\m[]
 .SH "NOTES"
 .IP " 1." 4

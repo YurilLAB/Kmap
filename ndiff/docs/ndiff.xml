@@ -84,6 +84,18 @@
         </listitem>
       </varlistentry>
       <varlistentry>
+        <term><option>-q</option></term>
+        <term><option>--quiet</option></term>
+        <listitem>
+          <para>
+          Check both reports and return the comparison status without writing
+          output. Warnings and errors still go to standard error. Use this
+          option without <option>--verbose</option>, <option>--text</option>
+          or <option>--xml</option>.
+          </para>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
         <term><option>--text</option></term>
         <listitem>
           <para>
@@ -95,8 +107,8 @@
         <term><option>--xml</option></term>
         <listitem>
           <para>
-          Write output in machine-readable XML format. The document
-          structure is defined in the file
+          Write UTF-8 XML. Numeric character references preserve tabs and
+          line breaks in attributes. The document structure is defined in
           <filename>ndiff.dtd</filename> included in the distribution.
           </para>
         </listitem>
@@ -104,8 +116,11 @@
     </variablelist>
 
     <para>
-    Any other arguments are taken to be the names of Kmap XML output
-    files. There must be exactly two.
+    Give the earlier Kmap XML report first, followed by the later report.
+    Use <literal>-</literal> for either input to read from standard input.
+    Use <filename>./-</filename> for a file named <literal>-</literal>.
+    Both reports are read before writing output. Choose a separate file
+    for redirection so that the shell cannot truncate an input.
     </para>
   </refsect1>
 
@@ -358,13 +373,13 @@ ln -sf scan-$date.xml scan-prev.xml
     <title>Exit Code</title>
 
     <para>
-    The exit code indicates whether the scans are equal.
+    The exit code reflects changes to the compared records. Differences
+    in report headers alone can appear in the output with exit code 0.
     <itemizedlist spacing="compact">
-      <listitem><para>0 means that the scans are the same in all the
-      aspects Ndiff knows about.</para></listitem>
-      <listitem><para>1 means that the scans differ.</para></listitem>
-      <listitem><para>2 indicates a runtime error, such as the failure
-      to open a file.</para></listitem>
+      <listitem><para>0 means that no compared records changed.</para></listitem>
+      <listitem><para>1 means that at least one record changed.</para></listitem>
+      <listitem><para>2 indicates invalid arguments, invalid input
+      or a read or write error.</para></listitem>
     </itemizedlist>
     </para>
   </refsect1>

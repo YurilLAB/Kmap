@@ -15,6 +15,7 @@
 import contextlib
 import datetime
 import difflib
+import functools
 import getopt
 import sys
 import time
@@ -25,12 +26,16 @@ xml.__path__ = [x for x in xml.__path__ if "_xmlplus" not in x]
 
 import xml.sax
 import xml.sax.saxutils
-import xml.dom.minidom
 from io import StringIO
 
 verbose = False
 
 NDIFF_XML_VERSION = "1"
+
+
+def _single_line(value):
+    """Keep control characters in a field from becoming separate diff rows."""
+    return value if value.isprintable() else repr(value)[1:-1]
 
 
 class OverrideEntityResolver(xml.sax.handler.EntityResolver):
@@ -40,6 +45,16 @@ class OverrideEntityResolver(xml.sax.handler.EntityResolver):
 
     def resolveEntity(self, publicId, systemId):
         return OverrideEntityResolver.empty
+
+
+class _BorrowedStream:
+    """SAX closes its source. The caller still owns the stream it passed in."""
+    def __init__(self, stream):
+        self.read = stream.read
+        self.name = getattr(stream, "name", None)
+
+    def close(self):
+        pass
 
 
 class Scan(object):
@@ -60,14 +75,15 @@ class Scan(object):
         self.hosts.sort(key=lambda h: h.get_id())
 
     def load(self, f):
-        """Load a scan from the Kmap XML in the file-like object f."""
+        """Replace this scan only after a complete, successful parse."""
+        pending = Scan()
         parser = xml.sax.make_parser()
-        handler = KmapContentHandler(self)
         parser.setEntityResolver(OverrideEntityResolver())
-        parser.setContentHandler(handler)
-        parser.parse(f)
-        self.pre_script_results.sort()
-        self.post_script_results.sort()
+        parser.setContentHandler(KmapContentHandler(pending))
+        parser.parse(_BorrowedStream(f) if hasattr(f, "read") else f)
+        pending.pre_script_results.sort()
+        pending.post_script_results.sort()
+        self.__dict__.update(pending.__dict__)
 
     def load_from_file(self, filename):
         """Load a scan from the Kmap XML file with the given filename."""
@@ -76,7 +92,7 @@ class Scan(object):
         with open(filename, "rb") as f:
             self.load(f)
 
-    def write_kmaprun_open(self, writer):
+    def kmaprun_attributes(self):
         attrs = {}
         if self.scanner is not None:
             attrs["scanner"] = self.scanner
@@ -88,34 +104,52 @@ class Scan(object):
                     "%a %b %d %H:%M:%S %Y")
         if self.version is not None:
             attrs["version"] = self.version
-        writer.startElement("kmaprun", attrs)
+        return attrs
+
+    def write_kmaprun_open(self, writer):
+        writer.startElement("kmaprun", self.kmaprun_attributes())
 
     def write_kmaprun_close(self, writer):
         writer.endElement("kmaprun")
 
     def kmaprun_to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("kmaprun")
-        if self.scanner is not None:
-            elem.setAttribute("scanner", self.scanner)
-        if self.args is not None:
-            elem.setAttribute("args", self.args)
-        if self.start_date is not None:
-            elem.setAttribute(
-                    "start", "%d" % time.mktime(self.start_date.timetuple()))
-            elem.setAttribute(
-                    "startstr",
-                    self.start_date.strftime("%a %b %d %H:%M:%S %Y"))
-        if self.version is not None:
-            elem.setAttribute("version", self.version)
-        frag.appendChild(elem)
-        return frag
+        writer = _DOMWriter(document)
+        writer.empty("kmaprun", **self.kmaprun_attributes())
+        return writer.fragment
 
 
-class Host(object):
-    """A single host, with a state, addresses, host names, a dict mapping port
-    specs to Ports, and a list of OS matches. Host states are strings, or None
-    for "unknown"."""
+class _DOMWriter:
+    """Keep the Python fragment API using the same events as streamed output."""
+    def __init__(self, document):
+        self.document = document
+        self.fragment = document.createDocumentFragment()
+        self.parent = self.fragment
+
+    def start(self, tag, **attrs):
+        elem = self.document.createElement(tag)
+        for key, value in attrs.items():
+            elem.setAttribute(key, value)
+        self.parent.appendChild(elem)
+        self.parent = elem
+
+    def end(self, tag):
+        self.parent = self.parent.parentNode
+
+    def empty(self, tag, **attrs):
+        self.start(tag, **attrs)
+        self.end(tag)
+
+
+class _XMLModel:
+    def to_dom_fragment(self, document):
+        writer = _DOMWriter(document)
+        self.write_xml(writer)
+        return writer.fragment
+
+
+class Host(_XMLModel):
+    """A host with its recorded state, addresses, names, ports and OS matches.
+    A missing side of a comparison has state None."""
     def __init__(self):
         self.state = None
         self.addresses = []
@@ -128,17 +162,16 @@ class Host(object):
     def get_id(self):
         """Return an id that is used to determine if hosts are "the same"
         across scans."""
-        hid = None
-        if len(self.addresses) > 0:
-            hid = "%-40s" % (str(sorted(self.addresses)[0]))
-        if len(self.hostnames) > 0:
-            return (hid or " " * 40) + str(sorted(self.hostnames)[0])
-        return hid or id(self)
+        address = str(min(self.addresses)) if self.addresses else ""
+        if not address and not self.hostnames:
+            raise ValueError("a host needs an address or hostname for comparison")
+        hostname = min(self.hostnames) if self.hostnames else ""
+        return address.ljust(40) + hostname
 
     def format_name(self):
         """Return a human-readable identifier for this host."""
-        address_s = ", ".join(a.s for a in sorted(self.addresses))
-        hostname_s = ", ".join(sorted(self.hostnames))
+        address_s = ", ".join(_single_line(a.s) for a in sorted(self.addresses))
+        hostname_s = ", ".join(_single_line(name) for name in sorted(self.hostnames))
         if len(hostname_s) > 0:
             if len(address_s) > 0:
                 return "%s (%s)" % (hostname_s, address_s)
@@ -164,85 +197,78 @@ class Host(object):
         return state is None or state in self.extraports
 
     def extraports_string(self):
-        locallist = [(count, state) for (state, count) in list(self.extraports.items())]
+        locallist = [(count, _single_line(state)) for state, count in self.extraports.items()]
         # Reverse-sort by count.
         locallist.sort(reverse=True)
         return ", ".join(
                 ["%d %s ports" % (count, state) for (count, state) in locallist])
 
-    def state_to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
+    def write_state(self, writer):
         if self.state is not None:
-            elem = document.createElement("status")
-            elem.setAttribute("state", self.state)
-            frag.appendChild(elem)
-        return frag
+            writer.empty("status", state=self.state)
+
+    def write_extraports(self, writer):
+        for state, count in self.extraports.items():
+            writer.empty("extraports", state=state, count=str(count))
+
+    def state_to_dom_fragment(self, document):
+        writer = _DOMWriter(document)
+        self.write_state(writer)
+        return writer.fragment
 
     def hostname_to_dom_fragment(self, document, hostname):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("hostname")
-        elem.setAttribute("name", hostname)
-        frag.appendChild(elem)
-        return frag
+        writer = _DOMWriter(document)
+        writer.empty("hostname", name=hostname)
+        return writer.fragment
 
     def extraports_to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        for state, count in list(self.extraports.items()):
-            elem = document.createElement("extraports")
-            elem.setAttribute("state", state)
-            elem.setAttribute("count", str(count))
-            frag.appendChild(elem)
-        return frag
+        writer = _DOMWriter(document)
+        self.write_extraports(writer)
+        return writer.fragment
 
     def os_to_dom_fragment(self, document, os):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("osmatch")
-        elem.setAttribute("name", os)
-        frag.appendChild(elem)
-        return frag
+        writer = _DOMWriter(document)
+        writer.empty("osmatch", name=os)
+        return writer.fragment
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("host")
-
-        if self.state is not None:
-            elem.appendChild(self.state_to_dom_fragment(document))
-
+    def write_xml(self, writer):
+        writer.start("host")
+        self.write_state(writer)
         for addr in self.addresses:
-            elem.appendChild(addr.to_dom_fragment(document))
-
-        if len(self.hostnames) > 0:
-            hostnames_elem = document.createElement("hostnames")
+            addr.write_xml(writer)
+        if self.hostnames:
+            writer.start("hostnames")
             for hostname in self.hostnames:
-                hostnames_elem.appendChild(
-                        self.hostname_to_dom_fragment(document, hostname))
-            elem.appendChild(hostnames_elem)
+                writer.empty("hostname", name=hostname)
+            writer.end("hostnames")
 
-        ports_elem = document.createElement("ports")
-        ports_elem.appendChild(self.extraports_to_dom_fragment(document))
+        has_ports = bool(self.extraports)
+        if has_ports:
+            writer.start("ports")
+            self.write_extraports(writer)
         for port in sorted(self.ports.values()):
             if not self.is_extraports(port.state):
-                ports_elem.appendChild(port.to_dom_fragment(document))
-        if ports_elem.hasChildNodes():
-            elem.appendChild(ports_elem)
+                if not has_ports:
+                    writer.start("ports")
+                    has_ports = True
+                port.write_xml(writer)
+        if has_ports:
+            writer.end("ports")
 
-        if len(self.os) > 0:
-            os_elem = document.createElement("os")
-            for os in self.os:
-                os_elem.appendChild(self.os_to_dom_fragment(document, os))
-            elem.appendChild(os_elem)
-
-        if len(self.script_results) > 0:
-            hostscript_elem = document.createElement("hostscript")
-            for sr in self.script_results:
-                hostscript_elem.appendChild(sr.to_dom_fragment(document))
-            elem.appendChild(hostscript_elem)
-
-        frag.appendChild(elem)
-        return frag
+        if self.os:
+            writer.start("os")
+            for name in self.os:
+                writer.empty("osmatch", name=name)
+            writer.end("os")
+        if self.script_results:
+            writer.start("hostscript")
+            for result in self.script_results:
+                result.write_xml(writer)
+            writer.end("hostscript")
+        writer.end("host")
 
 
-class Address(object):
+class Address(_XMLModel):
     def __init__(self, s):
         self.s = s
 
@@ -275,13 +301,9 @@ class Address(object):
             raise ValueError("Unknown address type %s." % type)
     new = staticmethod(new)
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("address")
-        elem.setAttribute("addr", self.s)
-        elem.setAttribute("addrtype", self.type)
-        frag.appendChild(elem)
-        return frag
+    def write_xml(self, writer):
+        writer.empty("address", addr=self.s, addrtype=self.type)
+
 
 # The sort_key method in the Address subclasses determines the order in which
 # addresses are displayed. We do IPv4, then IPv6, then MAC.
@@ -308,7 +330,7 @@ class MACAddress(Address):
         return (2, self.s)
 
 
-class Port(object):
+class Port(_XMLModel):
     """A single port, consisting of a port specification, a state, and a
     service version. A specification, or "spec," is the 2-tuple (number,
     protocol). So (10, "tcp") corresponds to the port 10/tcp. Port states are
@@ -328,6 +350,10 @@ class Port(object):
     def spec_string(self):
         return "%d/%s" % self.spec
 
+    def table_columns(self):
+        return [self.spec_string(), self.state_string(),
+                self.service.name_string(), self.service.version_string()]
+
     def __hash__(self):
         return hash(self.spec)
 
@@ -335,25 +361,24 @@ class Port(object):
         return (self.spec, self.service, self.script_results) < (
             other.spec, other.service, other.script_results)
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("port")
-        elem.setAttribute("portid", str(self.spec[0]))
-        elem.setAttribute("protocol", self.spec[1])
+    def write_open(self, writer):
+        writer.start("port", portid=str(self.spec[0]), protocol=self.spec[1])
         if self.state is not None:
-            state_elem = document.createElement("state")
-            state_elem.setAttribute("state", self.state)
-            elem.appendChild(state_elem)
-        elem.appendChild(self.service.to_dom_fragment(document))
-        for sr in self.script_results:
-            elem.appendChild(sr.to_dom_fragment(document))
-        frag.appendChild(elem)
-        return frag
+            writer.empty("state", state=self.state)
+
+    def write_xml(self, writer):
+        self.write_open(writer)
+        self.service.write_xml(writer)
+        for result in self.script_results:
+            result.write_xml(writer)
+        writer.end("port")
 
 
-class Service(object):
+class Service(_XMLModel):
     """A service version as determined by -sV scan. Also contains the looked-up
     port name if -sV wasn't used."""
+    FIELDS = ("name", "product", "version", "extrainfo", "tunnel")
+
     def __init__(self):
         self.name = None
         self.product = None
@@ -371,7 +396,8 @@ class Service(object):
         return self.name == other.name \
             and self.product == other.product \
             and self.version == other.version \
-            and self.extrainfo == other.extrainfo
+            and self.extrainfo == other.extrainfo \
+            and self.tunnel == other.tunnel
 
     def __ne__(self, other):
         return not self.__eq__(other)
@@ -403,20 +429,17 @@ class Service(object):
         else:
             return " ".join(parts)
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("service")
-        for attr in ("name", "product", "version", "extrainfo", "tunnel"):
-            v = getattr(self, attr)
-            if v is None:
-                continue
-            elem.setAttribute(attr, v)
-        if len(elem.attributes) > 0:
-            frag.appendChild(elem)
-        return frag
+    def write_xml(self, writer):
+        attrs = {}
+        for key in self.FIELDS:
+            value = getattr(self, key)
+            if value is not None:
+                attrs[key] = value
+        if attrs:
+            writer.empty("service", **attrs)
 
 
-class ScriptResult(object):
+class ScriptResult(_XMLModel):
     def __init__(self):
         self.id = None
         self.output = None
@@ -437,21 +460,16 @@ class ScriptResult(object):
     def get_lines(self):
         result = []
         lines = self.output.splitlines()
-        if len(lines) > 0:
-            lines[0] = self.id + ": " + lines[0]
+        if not lines:
+            return ["|_ " + _single_line(self.id) + ":"]
+        lines[0] = _single_line(self.id) + ": " + lines[0]
         for line in lines[:-1]:
             result.append("|  " + line)
-        if len(lines) > 0:
-            result.append("|_ " + lines[-1])
+        result.append("|_ " + lines[-1])
         return result
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        elem = document.createElement("script")
-        elem.setAttribute("id", self.id)
-        elem.setAttribute("output", self.output)
-        frag.appendChild(elem)
-        return frag
+    def write_xml(self, writer):
+        writer.empty("script", id=self.id, output=self.output)
 
 
 def format_banner(scan):
@@ -468,7 +486,7 @@ def format_banner(scan):
             "%a %b %d %H:%M:%S %Y"))
     if scan.args is not None:
         parts.append("as: %s" % scan.args)
-    return " ".join(parts)
+    return _single_line(" ".join(parts))
 
 
 def print_script_result_diffs_text(title, script_results_a, script_results_b,
@@ -484,29 +502,46 @@ def print_script_result_diffs_text(title, script_results_a, script_results_b,
             print("+%s:" % title, file=f)
         else:
             print(" %s:" % title, file=f)
-        print(table, file=f)
+        table.write(f)
+
+
+def _script_side(a, b, diffs):
+    if a and b:
+        return None, diffs
+    if a:
+        return "a", a
+    return "b", b
+
+
+def _write_script_diffs(writer, tag, a, b, diffs):
+    if not a and not b:
+        return
+    side, results = _script_side(a, b, diffs)
+    if side:
+        writer.start(side)
+    writer.start(tag)
+    for result in results:
+        result.write_xml(writer)
+    writer.end(tag)
+    if side:
+        writer.end(side)
 
 
 def script_result_diffs_to_dom_fragment(elem, script_results_a,
         script_results_b, script_result_diffs, document):
-    if len(script_results_a) == 0 and len(script_results_b) == 0:
+    # Legacy callers supply an element to populate, possibly with attributes.
+    if not script_results_a and not script_results_b:
         return document.createDocumentFragment()
-    elif len(script_results_b) == 0:
-        a_elem = document.createElement("a")
-        for sr in script_results_a:
-            elem.appendChild(sr.to_dom_fragment(document))
-        a_elem.appendChild(elem)
-        return a_elem
-    elif len(script_results_a) == 0:
-        b_elem = document.createElement("b")
-        for sr in script_results_b:
-            elem.appendChild(sr.to_dom_fragment(document))
-        b_elem.appendChild(elem)
-        return b_elem
-    else:
-        for sr_diff in script_result_diffs:
-            elem.appendChild(sr_diff.to_dom_fragment(document))
+    writer = _DOMWriter(document)
+    writer.parent = elem
+    tag, results = _script_side(script_results_a, script_results_b, script_result_diffs)
+    for result in results:
+        result.write_xml(writer)
+    if not tag:
         return elem
+    side = document.createElement(tag)
+    side.appendChild(elem)
+    return side
 
 
 def host_pairs(a, b):
@@ -518,10 +553,11 @@ def host_pairs(a, b):
     i = 0
     j = 0
     while i < len(a) and j < len(b):
-        if a[i].get_id() < b[j].get_id():
+        id_a, id_b = a[i].get_id(), b[j].get_id()
+        if id_a < id_b:
             yield a[i], Host()
             i += 1
-        elif a[i].get_id() > b[j].get_id():
+        elif id_a > id_b:
             yield Host(), b[j]
             j += 1
         else:
@@ -545,6 +581,15 @@ class ScanDiff(object):
         self.scan_a = scan_a
         self.scan_b = scan_b
         self.f = f
+
+    def has_changes(self):
+        """Check report content without building output or counting every change."""
+        a, b = self.scan_a, self.scan_b
+        if a.pre_script_results != b.pre_script_results or a.post_script_results != b.post_script_results:
+            return True
+        a.sort_hosts()
+        b.sort_hosts()
+        return any(HostDiff(left, right).cost for left, right in host_pairs(a.hosts, b.hosts))
 
     def output(self):
         self.scan_a.sort_hosts()
@@ -609,58 +654,44 @@ class ScanDiffText(ScanDiff):
 
 class ScanDiffXML(ScanDiff):
     def __init__(self, scan_a, scan_b, f=sys.stdout):
-        ScanDiff.__init__(self, scan_a, scan_b, f)
-
-        impl = xml.dom.minidom.getDOMImplementation()
-        self.document = impl.createDocument(None, None, None)
-
+        super().__init__(scan_a, scan_b, f)
         self.writer = XMLWriter(f)
 
+    @functools.cached_property
+    def document(self):
+        # Only Python callers asking for DOM fragments need a document.
+        from xml.dom.minidom import Document
+        return Document()
+
     def kmaprun_differs(self):
-        for attr in ("scanner", "version", "args", "start_date", "end_date"):
-            if getattr(self.scan_a, attr, None) !=\
-                    getattr(self.scan_b, attr, None):
-                return True
-        return False
+        # A finish time belongs to runstats and is absent from the header.
+        return any(getattr(self.scan_a, key) != getattr(self.scan_b, key)
+                   for key in ("scanner", "version", "args", "start_date"))
 
     def output_beginning(self):
         self.writer.startDocument()
         self.writer.startElement("kmapdiff", {"version": NDIFF_XML_VERSION})
         self.writer.startElement("scandiff", {})
-
         if self.kmaprun_differs():
-            self.writer.frag_a(
-                    self.scan_a.kmaprun_to_dom_fragment(self.document))
-            self.writer.frag_b(
-                    self.scan_b.kmaprun_to_dom_fragment(self.document))
+            for side, scan in (("a", self.scan_a), ("b", self.scan_b)):
+                self.writer.startElement(side, {})
+                self.writer.empty("kmaprun", **scan.kmaprun_attributes())
+                self.writer.endElement(side)
         elif verbose:
-            self.writer.frag(
-                    self.scan_a.kmaprun_to_dom_fragment(self.document))
+            self.writer.empty("kmaprun", **self.scan_a.kmaprun_attributes())
 
     def output_pre_scripts(self, pre_script_result_diffs):
-        if len(pre_script_result_diffs) > 0 or verbose:
-            prescript_elem = self.document.createElement("prescript")
-            frag = script_result_diffs_to_dom_fragment(
-                prescript_elem, self.scan_a.pre_script_results,
-                self.scan_b.pre_script_results, pre_script_result_diffs,
-                self.document)
-            self.writer.frag(frag)
-            frag.unlink()
+        if pre_script_result_diffs or verbose:
+            _write_script_diffs(self.writer, "prescript", self.scan_a.pre_script_results,
+                                self.scan_b.pre_script_results, pre_script_result_diffs)
 
     def output_post_scripts(self, post_script_result_diffs):
-        if len(post_script_result_diffs) > 0 or verbose:
-            postscript_elem = self.document.createElement("postscript")
-            frag = script_result_diffs_to_dom_fragment(
-                postscript_elem, self.scan_a.post_script_results,
-                self.scan_b.post_script_results, post_script_result_diffs,
-                self.document)
-            self.writer.frag(frag)
-            frag.unlink()
+        if post_script_result_diffs or verbose:
+            _write_script_diffs(self.writer, "postscript", self.scan_a.post_script_results,
+                                self.scan_b.post_script_results, post_script_result_diffs)
 
     def output_host_diff(self, h_diff):
-        frag = h_diff.to_dom_fragment(self.document)
-        self.writer.frag(frag)
-        frag.unlink()
+        h_diff.write_xml(self.writer)
 
     def output_ending(self):
         self.writer.endElement("scandiff")
@@ -668,7 +699,7 @@ class ScanDiffXML(ScanDiff):
         self.writer.endDocument()
 
 
-class HostDiff(object):
+class HostDiff(_XMLModel):
     """A diff of two Hosts. It contains the two hosts, variables describing
     what changed, and a list of PortDiffs and OS differences."""
     def __init__(self, host_a, host_b):
@@ -691,21 +722,27 @@ class HostDiff(object):
             self.state_changed = True
             self.cost += 1
 
-        if set(self.host_a.addresses) != set(self.host_b.addresses) \
-           or set(self.host_a.hostnames) != set(self.host_b.hostnames):
+        if ((self.host_a.addresses != self.host_b.addresses and
+             set(self.host_a.addresses) != set(self.host_b.addresses)) or
+            (self.host_a.hostnames != self.host_b.hostnames and
+             set(self.host_a.hostnames) != set(self.host_b.hostnames))):
             self.id_changed = True
             self.cost += 1
 
-        all_specs = list(
-                set(self.host_a.ports.keys()).union(
-                    set(self.host_b.ports.keys())))
-        all_specs.sort()
-        for spec in all_specs:
+        ports_a, ports_b = self.host_a.ports, self.host_b.ports
+        specs = ports_a.keys()
+        if specs != ports_b.keys():
+            specs = specs | ports_b.keys()
+        for spec in sorted(specs):
             # Currently we only compare ports with the same spec. This ignores
             # the possibility that a service is moved lock, stock, and barrel
             # to another port.
-            port_a = self.host_a.ports.get(spec)
-            port_b = self.host_b.ports.get(spec)
+            port_a = ports_a.get(spec)
+            port_b = ports_b.get(spec)
+            if (not verbose and port_a is not None and port_b is not None
+                    and port_a.state == port_b.state and port_a.service == port_b.service
+                    and port_a.script_results == port_b.script_results):
+                continue
             diff = PortDiff(port_a or Port(spec), port_b or Port(spec))
             if self.include_diff(diff):
                 port = port_a or port_b
@@ -713,25 +750,24 @@ class HostDiff(object):
                 self.port_diffs[port] = diff
                 self.cost += diff.cost
 
-        os_diffs = difflib.SequenceMatcher(
-                None, self.host_a.os, self.host_b.os)
-        self.os_diffs = os_diffs.get_opcodes()
-        os_cost = len([x for x in self.os_diffs if x[0] != "equal"])
-        if os_cost > 0:
+        if self.host_a.os == self.host_b.os:
+            size = len(self.host_a.os)
+            self.os_diffs = [("equal", 0, size, 0, size)] if size else []
+        else:
             self.os_changed = True
-        self.cost += os_cost
+            matcher = difflib.SequenceMatcher(None, self.host_a.os, self.host_b.os)
+            self.os_diffs = matcher.get_opcodes()
+            self.cost += sum(op[0] != "equal" for op in self.os_diffs)
 
-        extraports_a = tuple((count, state)
-                for (state, count) in list(self.host_a.extraports.items()))
-        extraports_b = tuple((count, state)
-                for (state, count) in list(self.host_b.extraports.items()))
-        if extraports_a != extraports_b:
+        # A state/count summary is a mapping. Its XML order has no meaning.
+        if self.host_a.extraports != self.host_b.extraports:
             self.extraports_changed = True
             self.cost += 1
 
-        self.script_result_diffs = ScriptResultDiff.diff_lists(
-                self.host_a.script_results, self.host_b.script_results)
-        self.cost += sum(d.changed for d in self.script_result_diffs)
+        if self.host_a.script_results or self.host_b.script_results:
+            self.script_result_diffs = ScriptResultDiff.diff_lists(
+                    self.host_a.script_results, self.host_b.script_results)
+            self.cost += sum(d.changed for d in self.script_result_diffs)
 
     def include_diff(self, diff):
         # Don't include the diff if the states are only extraports. Include all
@@ -759,11 +795,11 @@ class HostDiff(object):
         # State.
         if self.state_changed:
             if host_a.state is not None:
-                print("-Host is %s." % host_a.state, file=f)
+                print("-Host is %s." % _single_line(host_a.state), file=f)
             if host_b.state is not None:
-                print("+Host is %s." % host_b.state, file=f)
+                print("+Host is %s." % _single_line(host_b.state), file=f)
         elif verbose:
-            print(" Host is %s." % host_b.state, file=f)
+            print(" Host is %s." % _single_line(host_b.state), file=f)
 
         # Extraports.
         if self.extraports_changed:
@@ -790,7 +826,7 @@ class HostDiff(object):
             port_diff.append_to_port_table(port_table, host_a, host_b)
 
         if len(port_table) > 1:
-            print(port_table, file=f)
+            port_table.write(f)
 
         # OS changes.
         if self.os_changed or verbose:
@@ -806,151 +842,103 @@ class HostDiff(object):
             for op, i1, i2, j1, j2 in self.os_diffs:
                 if op == "replace" or op == "delete":
                     for i in range(i1, i2):
-                        print("-  %s" % host_a.os[i], file=f)
+                        print("-  %s" % _single_line(host_a.os[i]), file=f)
                 if op == "replace" or op == "insert":
                     for i in range(j1, j2):
-                        print("+  %s" % host_b.os[i], file=f)
+                        print("+  %s" % _single_line(host_b.os[i]), file=f)
                 if op == "equal":
                     for i in range(i1, i2):
-                        print("   %s" % host_a.os[i], file=f)
+                        print("   %s" % _single_line(host_a.os[i]), file=f)
 
         print_script_result_diffs_text("Host script results",
             host_a.script_results, host_b.script_results,
             self.script_result_diffs, f)
 
-    def to_dom_fragment(self, document):
-        host_a = self.host_a
-        host_b = self.host_b
+    @staticmethod
+    def _write_set(writer, left, right, emit):
+        a, b = set(left), set(right)
+        for item in sorted(a & b):
+            emit(item)
+        for side, items in (("a", a - b), ("b", b - a)):
+            if items:
+                writer.start(side)
+                for item in sorted(items):
+                    emit(item)
+                writer.end(side)
 
-        frag = document.createDocumentFragment()
-        hostdiff_elem = document.createElement("hostdiff")
-        frag.appendChild(hostdiff_elem)
+    def write_xml(self, writer):
+        a, b = self.host_a, self.host_b
+        writer.start("hostdiff")
+        if a.state is None or b.state is None:
+            # The host is missing on one side. Output the other in full.
+            for side, host in (("a", a), ("b", b)):
+                if host.state is not None:
+                    writer.start(side)
+                    host.write_xml(writer)
+                    writer.end(side)
+            writer.end("hostdiff")
+            return
 
-        if host_a.state is None or host_b.state is None:
-            # The host is missing in one scan. Output the whole thing.
-            if host_a.state is not None:
-                a_elem = document.createElement("a")
-                a_elem.appendChild(host_a.to_dom_fragment(document))
-                hostdiff_elem.appendChild(a_elem)
-            elif host_b.state is not None:
-                b_elem = document.createElement("b")
-                b_elem.appendChild(host_b.to_dom_fragment(document))
-                hostdiff_elem.appendChild(b_elem)
-            return frag
+        writer.start("host")
+        if a.state != b.state:
+            for side, host in (("a", a), ("b", b)):
+                writer.start(side)
+                host.write_state(writer)
+                writer.end(side)
+        elif verbose:
+            a.write_state(writer)
 
-        host_elem = document.createElement("host")
+        self._write_set(writer, a.addresses, b.addresses,
+                        lambda addr: addr.write_xml(writer))
+        if a.hostnames or b.hostnames:
+            writer.start("hostnames")
+            self._write_set(writer, a.hostnames, b.hostnames,
+                            lambda name: writer.empty("hostname", name=name))
+            writer.end("hostnames")
 
-        # State.
-        if host_a.state == host_b.state:
-            if verbose:
-                host_elem.appendChild(host_a.state_to_dom_fragment(document))
-        else:
-            a_elem = document.createElement("a")
-            a_elem.appendChild(host_a.state_to_dom_fragment(document))
-            host_elem.appendChild(a_elem)
-            b_elem = document.createElement("b")
-            b_elem.appendChild(host_b.state_to_dom_fragment(document))
-            host_elem.appendChild(b_elem)
-
-        # Addresses.
-        addrset_a = set(host_a.addresses)
-        addrset_b = set(host_b.addresses)
-        for addr in sorted(addrset_a.intersection(addrset_b)):
-            host_elem.appendChild(addr.to_dom_fragment(document))
-        a_elem = document.createElement("a")
-        for addr in sorted(addrset_a - addrset_b):
-            a_elem.appendChild(addr.to_dom_fragment(document))
-        if a_elem.hasChildNodes():
-            host_elem.appendChild(a_elem)
-        b_elem = document.createElement("b")
-        for addr in sorted(addrset_b - addrset_a):
-            b_elem.appendChild(addr.to_dom_fragment(document))
-        if b_elem.hasChildNodes():
-            host_elem.appendChild(b_elem)
-
-        # Host names.
-        hostnames_elem = document.createElement("hostnames")
-        hostnameset_a = set(host_a.hostnames)
-        hostnameset_b = set(host_b.hostnames)
-        for hostname in sorted(hostnameset_a.intersection(hostnameset_b)):
-            hostnames_elem.appendChild(
-                    host_a.hostname_to_dom_fragment(document, hostname))
-        a_elem = document.createElement("a")
-        for hostname in sorted(hostnameset_a - hostnameset_b):
-            a_elem.appendChild(
-                    host_a.hostname_to_dom_fragment(document, hostname))
-        if a_elem.hasChildNodes():
-            hostnames_elem.appendChild(a_elem)
-        b_elem = document.createElement("b")
-        for hostname in sorted(hostnameset_b - hostnameset_a):
-            b_elem.appendChild(
-                    host_b.hostname_to_dom_fragment(document, hostname))
-        if b_elem.hasChildNodes():
-            hostnames_elem.appendChild(b_elem)
-        if hostnames_elem.hasChildNodes():
-            host_elem.appendChild(hostnames_elem)
-
-        ports_elem = document.createElement("ports")
-        # Extraports.
-        if host_a.extraports == host_b.extraports:
-            ports_elem.appendChild(host_a.extraports_to_dom_fragment(document))
-        else:
-            a_elem = document.createElement("a")
-            a_elem.appendChild(host_a.extraports_to_dom_fragment(document))
-            ports_elem.appendChild(a_elem)
-            b_elem = document.createElement("b")
-            b_elem.appendChild(host_b.extraports_to_dom_fragment(document))
-            ports_elem.appendChild(b_elem)
-        # Port list.
-        for port in self.ports:
-            p_diff = self.port_diffs[port]
-            if p_diff.cost == 0:
-                if verbose:
-                    ports_elem.appendChild(port.to_dom_fragment(document))
+        if a.extraports or b.extraports or self.ports:
+            writer.start("ports")
+            if self.extraports_changed:
+                for side, host in (("a", a), ("b", b)):
+                    writer.start(side)
+                    host.write_extraports(writer)
+                    writer.end(side)
             else:
-                ports_elem.appendChild(p_diff.to_dom_fragment(document))
-        if ports_elem.hasChildNodes():
-            host_elem.appendChild(ports_elem)
+                a.write_extraports(writer)
+            for port in self.ports:
+                diff = self.port_diffs[port]
+                if diff.cost:
+                    diff.write_xml(writer)
+                elif verbose:
+                    port.write_xml(writer)
+            writer.end("ports")
 
-        # OS changes.
-        if self.os_changed or verbose:
-            os_elem = document.createElement("os")
-            # os_diffs is a list of 5-tuples returned by
-            # difflib.SequenceMatcher.
+        if self.os_diffs and (self.os_changed or verbose):
+            writer.start("os")
             for op, i1, i2, j1, j2 in self.os_diffs:
-                if op == "replace" or op == "delete":
-                    a_elem = document.createElement("a")
+                if op in ("replace", "delete"):
+                    writer.start("a")
                     for i in range(i1, i2):
-                        a_elem.appendChild(host_a.os_to_dom_fragment(
-                            document, host_a.os[i]))
-                    os_elem.appendChild(a_elem)
-                if op == "replace" or op == "insert":
-                    b_elem = document.createElement("b")
-                    for i in range(j1, j2):
-                        b_elem.appendChild(host_b.os_to_dom_fragment(
-                            document, host_b.os[i]))
-                    os_elem.appendChild(b_elem)
+                        writer.empty("osmatch", name=a.os[i])
+                    writer.end("a")
+                if op in ("replace", "insert"):
+                    writer.start("b")
+                    for j in range(j1, j2):
+                        writer.empty("osmatch", name=b.os[j])
+                    writer.end("b")
                 if op == "equal":
                     for i in range(i1, i2):
-                        os_elem.appendChild(host_a.os_to_dom_fragment(
-                            document, host_a.os[i]))
-            if os_elem.hasChildNodes():
-                host_elem.appendChild(os_elem)
+                        writer.empty("osmatch", name=a.os[i])
+            writer.end("os")
 
-        # Host script changes.
-        if len(self.script_result_diffs) > 0 or verbose:
-            hostscript_elem = document.createElement("hostscript")
-            host_elem.appendChild(script_result_diffs_to_dom_fragment(
-                hostscript_elem, host_a.script_results,
-                host_b.script_results, self.script_result_diffs,
-                document))
-
-        hostdiff_elem.appendChild(host_elem)
-
-        return frag
+        if self.script_result_diffs or verbose:
+            _write_script_diffs(writer, "hostscript", a.script_results,
+                                b.script_results, self.script_result_diffs)
+        writer.end("host")
+        writer.end("hostdiff")
 
 
-class PortDiff(object):
+class PortDiff(_XMLModel):
     """A diff of two Ports. It contains the two ports and the cost of changing
     one into the other. If the cost is 0 then the two ports are the same."""
     def __init__(self, port_a, port_b):
@@ -971,9 +959,10 @@ class PortDiff(object):
         if self.port_a.service != self.port_b.service:
             self.cost += 1
 
-        self.script_result_diffs = ScriptResultDiff.diff_lists(
-                self.port_a.script_results, self.port_b.script_results)
-        self.cost += sum(d.changed for d in self.script_result_diffs)
+        if self.port_a.script_results or self.port_b.script_results:
+            self.script_result_diffs = ScriptResultDiff.diff_lists(
+                    self.port_a.script_results, self.port_b.script_results)
+            self.cost += sum(d.changed for d in self.script_result_diffs)
 
     # PortDiffs are inserted into a Table and then printed, not printed out
     # directly. That's why this class has append_to_port_table instead of
@@ -982,66 +971,60 @@ class PortDiff(object):
         """Append this port diff to a Table containing five columns:
             +- PORT STATE SERVICE VERSION
         The "+-" stands for the diff indicator column."""
-        a_columns = [self.port_a.spec_string(),
-            self.port_a.state_string(),
-            self.port_a.service.name_string(),
-            self.port_a.service.version_string()]
-        b_columns = [self.port_b.spec_string(),
-            self.port_b.state_string(),
-            self.port_b.service.name_string(),
-            self.port_b.service.version_string()]
-        if a_columns == b_columns:
-            if verbose or self.script_result_diffs:
-                table.append([" "] + a_columns)
-        else:
-            if not host_a.is_extraports(self.port_a.state):
-                table.append(["-"] + a_columns)
-            if not host_b.is_extraports(self.port_b.state):
-                table.append(["+"] + b_columns)
+        a, b = self.port_a, self.port_b
+        # A missing entry and an explicit state of "unknown" have the same
+        # display string. Decide which sides exist before formatting them.
+        if a.spec != b.spec or a.state != b.state:
+            if not host_a.is_extraports(a.state):
+                table.append(["-"] + a.table_columns())
+            if not host_b.is_extraports(b.state):
+                table.append(["+"] + b.table_columns())
+        elif a.service != b.service:
+            old, new = a.table_columns(), b.table_columns()
+            # A product plus version can look identical to a product alone.
+            if all((x or "").rstrip() == (y or "").rstrip() for x, y in zip(old, new)):
+                table.append([" "] + old)
+                for field in Service.FIELDS:
+                    left, right = getattr(a.service, field), getattr(b.service, field)
+                    if left != right:
+                        for mark, value in (("-", left), ("+", right)):
+                            text = repr(value) if value is not None else "<absent>"
+                            table.append_raw(f"{mark}|_ {field}: {text}")
+            else:
+                if not host_a.is_extraports(a.state):
+                    table.append(["-"] + old)
+                if not host_b.is_extraports(b.state):
+                    table.append(["+"] + new)
+        elif verbose or self.script_result_diffs:
+            table.append([" "] + a.table_columns())
 
         for sr_diff in self.script_result_diffs:
             sr_diff.append_to_port_table(table)
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
-        portdiff_elem = document.createElement("portdiff")
-        frag.appendChild(portdiff_elem)
-        if (self.port_a.spec == self.port_b.spec and
-                self.port_a.state == self.port_b.state):
-            port_elem = document.createElement("port")
-            port_elem.setAttribute("portid", str(self.port_a.spec[0]))
-            port_elem.setAttribute("protocol", self.port_a.spec[1])
-            if self.port_a.state is not None:
-                state_elem = document.createElement("state")
-                state_elem.setAttribute("state", self.port_a.state)
-                port_elem.appendChild(state_elem)
-            if self.port_a.service == self.port_b.service:
-                port_elem.appendChild(
-                        self.port_a.service.to_dom_fragment(document))
+    def write_xml(self, writer):
+        a, b = self.port_a, self.port_b
+        writer.start("portdiff")
+        if a.spec == b.spec and a.state == b.state:
+            a.write_open(writer)
+            if a.service == b.service:
+                a.service.write_xml(writer)
             else:
-                a_elem = document.createElement("a")
-                a_elem.appendChild(
-                        self.port_a.service.to_dom_fragment(document))
-                port_elem.appendChild(a_elem)
-                b_elem = document.createElement("b")
-                b_elem.appendChild(
-                        self.port_b.service.to_dom_fragment(document))
-                port_elem.appendChild(b_elem)
-            for sr_diff in self.script_result_diffs:
-                port_elem.appendChild(sr_diff.to_dom_fragment(document))
-            portdiff_elem.appendChild(port_elem)
+                for side, port in (("a", a), ("b", b)):
+                    writer.start(side)
+                    port.service.write_xml(writer)
+                    writer.end(side)
+            for result in self.script_result_diffs:
+                result.write_xml(writer)
+            writer.end("port")
         else:
-            a_elem = document.createElement("a")
-            a_elem.appendChild(self.port_a.to_dom_fragment(document))
-            portdiff_elem.appendChild(a_elem)
-            b_elem = document.createElement("b")
-            b_elem.appendChild(self.port_b.to_dom_fragment(document))
-            portdiff_elem.appendChild(b_elem)
-
-        return frag
+            for side, port in (("a", a), ("b", b)):
+                writer.start(side)
+                port.write_xml(writer)
+                writer.end(side)
+        writer.end("portdiff")
 
 
-class ScriptResultDiff(object):
+class ScriptResultDiff(_XMLModel):
     def __init__(self, sr_a, sr_b):
         """One of sr_a and sr_b may be None."""
         self.sr_a = sr_a
@@ -1080,39 +1063,42 @@ class ScriptResultDiff(object):
     # Script result diffs are appended to a port table rather than being
     # printed directly, so append_to_port_table exists instead of print_text.
     def append_to_port_table(self, table):
-        a_lines = []
-        b_lines = []
-        if self.sr_a is not None:
-            a_lines = self.sr_a.get_lines()
-        if self.sr_b is not None:
-            b_lines = self.sr_b.get_lines()
-        if a_lines != b_lines or verbose:
-            diffs = difflib.SequenceMatcher(None, a_lines, b_lines)
-            for op, i1, i2, j1, j2 in diffs.get_opcodes():
-                if op == "replace" or op == "delete":
-                    for k in range(i1, i2):
-                        table.append_raw("-" + a_lines[k])
-                if op == "replace" or op == "insert":
-                    for k in range(j1, j2):
-                        table.append_raw("+" + b_lines[k])
-                if op == "equal":
-                    for k in range(i1, i2):
-                        table.append_raw(" " + a_lines[k])
+        if self.sr_a is None or self.sr_b is None or not self.changed:
+            if self.changed or verbose:
+                mark = "+" if self.sr_a is None else "-" if self.sr_b is None else " "
+                for line in (self.sr_a or self.sr_b).get_lines():
+                    table.append_raw(mark + line)
+            return
+        a_lines = self.sr_a.get_lines()
+        b_lines = self.sr_b.get_lines()
+        if (len(a_lines) == len(b_lines) and
+                all(a.rstrip() == b.rstrip() for a, b in zip(a_lines, b_lines))):
+            # splitlines() drops separators and a final newline. Trailing
+            # whitespace is hard to see. Show the actual values in both cases.
+            for mark, result in (("-", self.sr_a), ("+", self.sr_b)):
+                table.append_raw(f"{mark}|_ {_single_line(result.id)}: {result.output!r}")
+            return
+        diffs = difflib.SequenceMatcher(None, a_lines, b_lines)
+        for op, i1, i2, j1, j2 in diffs.get_opcodes():
+            if op == "replace" or op == "delete":
+                for k in range(i1, i2):
+                    table.append_raw("-" + a_lines[k])
+            if op == "replace" or op == "insert":
+                for k in range(j1, j2):
+                    table.append_raw("+" + b_lines[k])
+            if op == "equal":
+                for k in range(i1, i2):
+                    table.append_raw(" " + a_lines[k])
 
-    def to_dom_fragment(self, document):
-        frag = document.createDocumentFragment()
+    def write_xml(self, writer):
         if not self.changed:
-            frag.appendChild(self.sr_a.to_dom_fragment(document))
-        else:
-            if self.sr_a is not None:
-                a_elem = document.createElement("a")
-                a_elem.appendChild(self.sr_a.to_dom_fragment(document))
-                frag.appendChild(a_elem)
-            if self.sr_b is not None:
-                b_elem = document.createElement("b")
-                b_elem.appendChild(self.sr_b.to_dom_fragment(document))
-                frag.appendChild(b_elem)
-        return frag
+            self.sr_a.write_xml(writer)
+            return
+        for side, result in (("a", self.sr_a), ("b", self.sr_b)):
+            if result is not None:
+                writer.start(side)
+                result.write_xml(writer)
+                writer.end(side)
 
 
 class Table(object):
@@ -1139,8 +1125,6 @@ class Table(object):
             i = j
 
     def append(self, row):
-        strings = []
-
         row = list(row)
         # Remove trailing Nones.
         while len(row) > 0 and row[-1] is None:
@@ -1150,13 +1134,13 @@ class Table(object):
             if row[i] is None:
                 s = ""
             else:
-                s = str(row[i])
+                s = _single_line(str(row[i]))
             if i == len(self.widths):
                 self.widths.append(len(s))
             elif len(s) > self.widths[i]:
                 self.widths[i] = len(s)
-            strings.append(s)
-        self.rows.append(strings)
+            row[i] = s
+        self.rows.append(row)
 
     def append_raw(self, s):
         """Append a raw string for a row that is not formatted into columns."""
@@ -1165,27 +1149,33 @@ class Table(object):
     def __len__(self):
         return len(self.rows)
 
-    def __str__(self):
-        lines = []
+    def lines(self):
         for row in self.rows:
-            parts = [self.prefix]
-            i = 0
             if isinstance(row, str):
-                # A raw string.
-                lines.append(row)
-            else:
-                while i < len(row):
-                    parts.append(row[i].ljust(self.widths[i]))
-                    if i < len(self.padding):
-                        parts.append(self.padding[i])
-                    i += 1
-                lines.append("".join(parts).rstrip())
-        return "\n".join(lines)
+                yield row
+                continue
+            parts = [self.prefix]
+            for i, field in enumerate(row):
+                padding = self.padding[i] if i < len(self.padding) else ""
+                # Right padding on the final column is normally stripped.
+                # Avoid allocating it for every row with a long outlier.
+                if i + 1 < len(row) or padding.rstrip():
+                    field = field.ljust(self.widths[i])
+                parts.extend((field, padding))
+            yield "".join(parts).rstrip()
+
+    def write(self, f):
+        # Don't materialize a second, fully padded copy of a large table.
+        for line in self.lines():
+            f.write(line + "\n")
+
+    def __str__(self):
+        return "\n".join(self.lines())
 
 
-def warn(str):
+def warn(message):
     """Print a warning to stderr."""
-    print(str, file=sys.stderr)
+    print(_single_line(message), file=sys.stderr)
 
 
 class KmapContentHandler(xml.sax.handler.ContentHandler):
@@ -1202,28 +1192,28 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
 
         self.current_host = None
         self.current_port = None
-        self.skip_over = False
+        self.skip_depth = 0
+        self._labels = {}
 
-        self._start_elem_handlers = {
-            "kmaprun": self._start_kmaprun,
-            "host": self._start_host,
-            "hosthint": self._start_hosthint,
-            "status": self._start_status,
-            "address": self._start_address,
-            "hostname": self._start_hostname,
-            "extraports": self._start_extraports,
-            "port": self._start_port,
-            "state": self._start_state,
-            "service": self._start_service,
-            "script": self._start_script,
-            "osmatch": self._start_osmatch,
-            "finished": self._start_finished,
-        }
-        self._end_elem_handlers = {
-            'host': self._end_host,
-            'hosthint': self._end_hosthint,
-            'port': self._end_port,
-        }
+    def _label(self, value):
+        # Expat creates fresh strings even for common labels repeated across
+        # thousands of entries. Bound both entry size and count per document.
+        if value is None or len(value) > 64:
+            return value
+        if len(self._labels) >= 256:
+            return self._labels.get(value, value)
+        return self._labels.setdefault(value, value)
+
+    # Validate the containers of fields we consume. Other extensions may
+    # be present. Never use assertions to validate input XML (python -O).
+    _parents = {
+        "kmaprun": None, "host": "kmaprun", "hosthint": "kmaprun",
+        "prescript": "kmaprun", "postscript": "kmaprun", "runstats": "kmaprun",
+        "status": "host", "address": "host", "hostnames": "host",
+        "ports": "host", "os": "host", "hostscript": "host",
+        "hostname": "hostnames", "extraports": "ports", "port": "ports",
+        "state": "port", "service": "port", "osmatch": "os", "finished": "runstats",
+    }
 
     def parent_element(self):
         """Return the name of the element containing the current one, or None
@@ -1233,59 +1223,66 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         return self.element_stack[-1]
 
     def startElement(self, name, attrs):
-        """This method keeps track of element_stack. The real parsing work is
-        done in the _start_*() handlers. This is to make it easy for them to
-        bail out on error."""
-        if not self.element_stack and name != "kmaprun":
-            raise xml.sax.SAXException(f"expected <kmaprun>, found <{name}>")
-        handler = self._start_elem_handlers.get(name)
-        if handler is not None and not self.skip_over:
-            handler(name, attrs)
+        if self.skip_depth:
+            self.skip_depth += 1
+            return
+        parent = self.element_stack[-1] if self.element_stack else None
+        if parent is None and name != "kmaprun":
+            raise xml.sax.SAXParseException(f"expected <kmaprun>, found <{name}>",
+                                           None, self._locator)
+        if self._parents.get(name, parent) != parent:
+            raise xml.sax.SAXParseException(f"unexpected <{name}> inside <{parent}>",
+                                           None, self._locator)
+        if name == "hosthint":
+            # Ignore the entire hint, including nested end tags.
+            self.skip_depth = 1
+            return
+        handler = self._starts.get(name)
+        if handler is not None:
+            handler(self, name, attrs)
         self.element_stack.append(name)
 
     def endElement(self, name):
-        """This method keeps track of element_stack. The real parsing work is
-        done in _end_*() handlers."""
+        if self.skip_depth:
+            self.skip_depth -= 1
+            return
         self.element_stack.pop()
-        handler = self._end_elem_handlers.get(name)
-        if handler is not None:
-            handler(name)
+        if name == "host":
+            self._end_host()
+        elif name == "port":
+            self._end_port()
+
+    def _timestamp(self, name, attrs, key):
+        try:
+            return datetime.datetime.fromtimestamp(int(attrs[key]))
+        except (ValueError, OverflowError, OSError) as error:
+            raise xml.sax.SAXParseException(
+                f"invalid {key} timestamp in <{name}> (expected Unix seconds)",
+                error, self._locator) from error
 
     def _start_kmaprun(self, name, attrs):
-        assert self.parent_element() is None
         if "start" in attrs:
-            start_timestamp = int(attrs.get("start"))
-            self.scan.start_date = datetime.datetime.fromtimestamp(
-                    start_timestamp)
+            self.scan.start_date = self._timestamp(name, attrs, "start")
         self.scan.scanner = attrs.get("scanner")
         self.scan.args = attrs.get("args")
         self.scan.version = attrs.get("version")
 
     def _start_host(self, name, attrs):
-        assert self.parent_element() == "kmaprun"
         self.current_host = Host()
         self.scan.hosts.append(self.current_host)
 
-    def _start_hosthint(self, name, attrs):
-        assert self.parent_element() == "kmaprun"
-        self.skip_over = True
-
     def _start_status(self, name, attrs):
-        assert self.parent_element() == "host"
-        assert self.current_host is not None
-        state = attrs.get("state")
-        if state is None:
+        state = self._label(attrs.get("state"))
+        if not state:
             warn('%s element of host %s is missing the "state" attribute; '
                     'assuming "unknown".' % (
                         name, self.current_host.format_name()))
-            return
+            state = "unknown"
         self.current_host.state = state
 
     def _start_address(self, name, attrs):
-        assert self.parent_element() == "host"
-        assert self.current_host is not None
         addr = attrs.get("addr")
-        if addr is None:
+        if not addr:
             warn('%s element of host %s is missing the "addr" '
                     'attribute; skipping.' % (
                         name, self.current_host.format_name()))
@@ -1294,10 +1291,8 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.current_host.add_address(Address.new(addrtype, addr))
 
     def _start_hostname(self, name, attrs):
-        assert self.parent_element() == "hostnames"
-        assert self.current_host is not None
         hostname = attrs.get("name")
-        if hostname is None:
+        if not hostname:
             warn('%s element of host %s is missing the "name" '
                     'attribute; skipping.' % (
                         name, self.current_host.format_name()))
@@ -1305,14 +1300,12 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.current_host.add_hostname(hostname)
 
     def _start_extraports(self, name, attrs):
-        assert self.parent_element() == "ports"
-        assert self.current_host is not None
-        state = attrs.get("state")
-        if state is None:
+        state = self._label(attrs.get("state"))
+        if not state:
             warn('%s element of host %s is missing the "state" '
                     'attribute; assuming "unknown".' % (
                         name, self.current_host.format_name()))
-            state = None
+            state = "unknown"
         if state in self.current_host.extraports:
             warn('Duplicate extraports state "%s" in host %s.' % (
                 state, self.current_host.format_name()))
@@ -1334,8 +1327,6 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.current_host.extraports[state] = count
 
     def _start_port(self, name, attrs):
-        assert self.parent_element() == "ports"
-        assert self.current_host is not None
         portid_str = attrs.get("portid")
         if portid_str is None:
             warn('%s element of host %s missing the "portid" '
@@ -1349,8 +1340,8 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
                     "in host %s; skipping port." % (
                         portid_str, self.current_host.format_name()))
             return
-        protocol = attrs.get("protocol")
-        if protocol is None:
+        protocol = self._label(attrs.get("protocol"))
+        if not protocol:
             warn('%s element of host %s missing the "protocol" '
                     'attribute; skipping.' % (
                         name, self.current_host.format_name()))
@@ -1358,33 +1349,29 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.current_port = Port((portid, protocol))
 
     def _start_state(self, name, attrs):
-        assert self.parent_element() == "port"
-        assert self.current_host is not None
         if self.current_port is None:
             return
-        if "state" not in attrs:
+        if not attrs.get("state"):
             warn('%s element of port %s is missing the "state" '
                     'attribute; assuming "unknown".' % (
                         name, self.current_port.spec_string()))
-            return
-        self.current_port.state = attrs["state"]
-        self.current_host.add_port(self.current_port)
+            self.current_port.state = "unknown"
+        else:
+            self.current_port.state = self._label(attrs["state"])
 
     def _start_service(self, name, attrs):
-        assert self.parent_element() == "port"
-        assert self.current_host is not None
         if self.current_port is None:
             return
-        self.current_port.service.name = attrs.get("name")
-        self.current_port.service.product = attrs.get("product")
-        self.current_port.service.version = attrs.get("version")
+        self.current_port.service.name = self._label(attrs.get("name"))
+        self.current_port.service.product = self._label(attrs.get("product"))
+        self.current_port.service.version = self._label(attrs.get("version"))
         self.current_port.service.extrainfo = attrs.get("extrainfo")
-        self.current_port.service.tunnel = attrs.get("tunnel")
+        self.current_port.service.tunnel = self._label(attrs.get("tunnel"))
 
     def _start_script(self, name, attrs):
         result = ScriptResult()
-        result.id = attrs.get("id")
-        if result.id is None:
+        result.id = self._label(attrs.get("id"))
+        if not result.id:
             warn('%s element missing the "id" attribute; skipping.' % name)
             return
 
@@ -1408,8 +1395,6 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
             return
 
     def _start_osmatch(self, name, attrs):
-        assert self.parent_element() == "os"
-        assert self.current_host is not None
         if "name" not in attrs:
             warn('%s element of host %s is missing the "name" '
                     'attribute; skipping.' % (
@@ -1418,63 +1403,119 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.current_host.os.append(attrs["name"])
 
     def _start_finished(self, name, attrs):
-        assert self.parent_element() == "runstats"
         if "time" in attrs:
-            end_timestamp = int(attrs.get("time"))
-            self.scan.end_date = datetime.datetime.fromtimestamp(end_timestamp)
+            self.scan.end_date = self._timestamp(name, attrs, "time")
 
-    def _end_host(self, name):
+    def _end_host(self):
+        if self.current_host.state is None:
+            warn('Host %s has no status; assuming "unknown".' % self.current_host.format_name())
+            self.current_host.state = "unknown"
         self.current_host.script_results.sort()
         self.current_host = None
 
-    def _end_hosthint(self, name):
-        self.skip_over = False
-
-    def _end_port(self, name):
+    def _end_port(self):
         # _start_port may have warned and skipped this element.
         if self.current_port is not None:
+            if self.current_port.state is None:
+                warn('Port %s has no state; assuming "unknown".' % self.current_port.spec_string())
+                self.current_port.state = "unknown"
             self.current_port.script_results.sort()
+            self.current_host.add_port(self.current_port)
             self.current_port = None
 
+    # Unbound methods keep the parser from retaining a complete scan via
+    # a cycle of handler -> bound method -> handler.
+    _starts = {
+        "kmaprun": _start_kmaprun, "host": _start_host, "status": _start_status,
+        "address": _start_address, "hostname": _start_hostname,
+        "extraports": _start_extraports, "port": _start_port,
+        "state": _start_state, "service": _start_service, "script": _start_script,
+        "osmatch": _start_osmatch, "finished": _start_finished,
+    }
 
-class XMLWriter (xml.sax.saxutils.XMLGenerator):
+
+class XMLWriter(xml.sax.saxutils.XMLGenerator):
+    """Write XML as it is visited, retaining at most one opening tag.
+
+    quoteattr emits character references for tabs, newlines and carriage
+    returns, which XML parsers would otherwise normalize to spaces.
+    """
     def __init__(self, f):
-        xml.sax.saxutils.XMLGenerator.__init__(self, f, "utf-8")
+        super().__init__(f, "utf-8")
         self.f = f
+        self.pending = None
+
+    @staticmethod
+    def _tag(tag, attrs):
+        parts = ["<", tag]
+        for key, value in attrs.items():
+            quoted = xml.sax.saxutils.quoteattr(value, {'"': '&quot;'})
+            parts.extend((" ", key, "=", quoted))
+        return "".join(parts)
+
+    def _flush_open(self):
+        if self.pending is not None:
+            self.f.write(self.pending + ">\n")
+            self.pending = None
+
+    def start(self, tag, **attrs):
+        self._flush_open()
+        self.pending = self._tag(tag, attrs)
+
+    def empty(self, tag, **attrs):
+        self._flush_open()
+        self.f.write(self._tag(tag, attrs) + "/>\n")
+
+    def end(self, tag):
+        if self.pending is not None:
+            self.f.write(self.pending + "/>\n")
+            self.pending = None
+        else:
+            self.f.write("</" + tag + ">\n")
 
     def frag(self, frag):
-        # Preserve element wrappers for pre- and post-scan results.
-        if frag.nodeType == frag.DOCUMENT_FRAGMENT_NODE:
-            for node in frag.childNodes:
-                node.writexml(self.f, newl="\n")
+        if frag.nodeType == frag.ELEMENT_NODE:
+            self.start(frag.tagName, **dict(frag.attributes.items()))
+            for child in frag.childNodes:
+                self.frag(child)
+            self.end(frag.tagName)
+        elif frag.nodeType == frag.DOCUMENT_FRAGMENT_NODE:
+            for child in frag.childNodes:
+                self.frag(child)
         else:
+            self._flush_open()
             frag.writexml(self.f, newl="\n")
 
     def frag_a(self, frag):
         self.startElement("a", {})
-        for node in frag.childNodes:
-            node.writexml(self.f, newl="\n")
+        self.frag(frag)
         self.endElement("a")
 
     def frag_b(self, frag):
         self.startElement("b", {})
-        for node in frag.childNodes:
-            node.writexml(self.f, newl="\n")
+        self.frag(frag)
         self.endElement("b")
 
 
 def usage():
     print("""\
-Usage: %s [option] FILE1 FILE2
-Compare two Kmap XML files and display a list of their differences.
-Differences include host state changes, port state changes, and changes to
-service and OS detection.
+Usage: %s [OPTIONS] BEFORE.xml AFTER.xml
+Compare two saved Kmap XML reports. Use - for one input to read from stdin.
 
-  -h, --help     display this help
-  -v, --verbose  also show hosts and ports that haven't changed.
-  --text         display output in text format (default)
-  --xml          display output in XML format\
-""" % sys.argv[0])
+  -h, --help     show this help
+  -v, --verbose  also show unchanged records
+  -q, --quiet    use exit status only, without verbose or format options
+  --text         show a text comparison (default)
+  --xml          write a UTF-8 XML comparison
+
+Examples
+  ndiff before.xml after.xml
+  ndiff --xml before.xml - < after.xml > changes.xml
+  ndiff -q before.xml after.xml
+
+Exit status is 0 for no changes, 1 for changes, or 2 for an error.
+Differences in the report header alone do not change the exit status.""" % sys.argv[0])
+
 
 EXIT_EQUAL = 0
 EXIT_DIFFERENT = 1
@@ -1489,38 +1530,45 @@ def usage_error(msg):
 
 def main():
     global verbose
+    verbose = False
+    quiet = False
     output_format = None
-
     try:
         opts, input_filenames = getopt.gnu_getopt(
-                sys.argv[1:], "hv", ["help", "text", "verbose", "xml"])
+                sys.argv[1:], "hqv", ["help", "quiet", "text", "verbose", "xml"])
     except getopt.GetoptError as e:
         usage_error(e.msg)
-    for o, a in opts:
-        if o == "-h" or o == "--help":
+    for option, _ in opts:
+        if option in ("-h", "--help"):
             usage()
-            return 0
-        elif o == "-v" or o == "--verbose":
+            return EXIT_EQUAL
+        if option in ("-v", "--verbose"):
             verbose = True
-        elif o == "--text":
-            if output_format is not None and output_format != "text":
-                usage_error("contradictory output format options.")
-            output_format = "text"
-        elif o == "--xml":
-            if output_format is not None and output_format != "xml":
-                usage_error("contradictory output format options.")
-            output_format = "xml"
+        elif option in ("-q", "--quiet"):
+            quiet = True
+        elif option in ("--text", "--xml"):
+            if output_format is not None and option != output_format:
+                usage_error("choose either --text or --xml.")
+            output_format = option
 
+    if quiet and (verbose or output_format):
+        usage_error("use --quiet without --verbose, --text or --xml.")
     if len(input_filenames) != 2:
-        usage_error("need exactly two input filenames.")
-
-    if output_format is None:
-        output_format = "text"
+        usage_error("specify two XML reports, BEFORE and AFTER.")
+    if input_filenames.count("-") > 1:
+        usage_error("only one report can be read from standard input.")
 
     scan_a, scan_b = Scan(), Scan()
     for scan, filename in zip((scan_a, scan_b), input_filenames):
         try:
-            scan.load_from_file(filename)
+            if filename == "-":
+                filename = "standard input"
+                scan.load(getattr(sys.stdin, "buffer", sys.stdin))
+            else:
+                scan.load_from_file(filename)
+            for number, host in enumerate(scan.hosts, 1):
+                if not host.addresses and not host.hostnames:
+                    raise ValueError(f"host {number} needs an address or hostname for comparison")
         except OSError as e:
             print("Can't open file: %s" % e, file=sys.stderr)
             return EXIT_ERROR
@@ -1532,20 +1580,17 @@ def main():
             print(f"Can't parse {filename}: {e}", file=sys.stderr)
             return EXIT_ERROR
 
-    if output_format == "text":
-        diff = ScanDiffText(scan_a, scan_b)
-    elif output_format == "xml":
+    if quiet:
+        changed = ScanDiff(scan_a, scan_b).has_changes()
+    elif output_format == "--xml":
         # XMLWriter declares UTF-8, even when redirected stdout defaults to
         # a legacy encoding. Text output still uses the user's encoding.
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(encoding="utf-8")
-        diff = ScanDiffXML(scan_a, scan_b)
-    cost = diff.output()
-
-    if cost == 0:
-        return EXIT_EQUAL
+        changed = ScanDiffXML(scan_a, scan_b, sys.stdout).output()
     else:
-        return EXIT_DIFFERENT
+        changed = ScanDiffText(scan_a, scan_b, sys.stdout).output()
+    return EXIT_DIFFERENT if changed else EXIT_EQUAL
 
 
 # Catch uncaught exceptions so they can produce an exit code of 2 (EXIT_ERROR),
@@ -1559,6 +1604,9 @@ def run_main():
     try:
         status = main()
         sys.stdout.flush()
+    except MemoryError:
+        print("Not enough memory to compare these reports.", file=sys.stderr)
+        status = EXIT_ERROR
     except (OSError, UnicodeError) as e:
         # A second failed flush at interpreter shutdown would replace the
         # documented error status with Python's exit code 120.
