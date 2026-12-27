@@ -48,10 +48,10 @@ class CatalogFiles(unittest.TestCase):
         self.store = self.data / "watchlist.db"
         self.output = self.data / "saved report.json"
 
-    def invoke(self, *args, success=True, **kwargs):
+    def invoke(self, *args, success=True, stdout=subprocess.PIPE, **kwargs):
         location = () if "--data-dir" in args else ("--data-dir", ".")
         result = subprocess.run([str(BINARY), "--datadir", str(ROOT), *location, *args],
-                                cwd=self.data, env=ENV, capture_output=True,
+                                cwd=self.data, env=ENV, stdout=stdout, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, timeout=10, **kwargs)
         self.assertEqual(result.returncode, 0 if success else 1, (args, result.stderr, result.stdout))
         self.assertFalse(list(self.data.glob(".kmap-output-*")), "temporary export left behind")
@@ -320,6 +320,22 @@ class CatalogFiles(unittest.TestCase):
                         self.output.unlink()
                     else:
                         self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_failed_stdout_never_announces_success(self):
+        # A count fits in the stdio buffer. Only the final flush may reveal
+        # that the output could not be written.
+        self.create_store()
+        for mode in (("--net-query",), ("--net-query", "--nq-count"), ("--search", "inventory")):
+            prefix = "--search" if mode[0] == "--search" else "--nq"
+            for fmt in ("text", "json"):
+                for output in ((), (prefix + "-output", "-")):
+                    with self.subTest(mode=mode, fmt=fmt, output=output), open("/dev/full", "wb") as full:
+                        result = self.invoke(*mode, prefix + "-format", fmt, *output,
+                                             stdout=full, success=False)
+                        self.assertIn(b"write", result.stderr.lower())
+                        self.assertNotIn(b"result(s) from", result.stderr)
+                        self.assertFalse((self.data / "-").exists())
 
     @unittest.skipIf(os.name == "nt", "requires RLIMIT_FSIZE")
     def test_failed_flush_preserves_previous_export(self):

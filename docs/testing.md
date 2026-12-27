@@ -163,7 +163,9 @@ names, watchlist aliases and failed exports. It compares stdout with file
 contents, checks repeated and missing option values, and verifies that
 incompatible output flags preserve existing files. POSIX cases cover named pipes,
 links, permission failures and retries, file modes and a forced short write.
-They also keep a second SQLite connection open while testing that a linked
+On systems with `/dev/full`, buffered text and JSON output must return a
+write error without printing a success count. The tests also keep a second
+SQLite connection open while checking that a linked
 database's WAL and shared memory files survive a rejected export. Broken
 links must fail without creating a replacement database. `export_paths.py`
 checks other reserved paths.

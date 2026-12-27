@@ -910,16 +910,16 @@ int run_net_query(const char *data_dir,
               output_file, output_error.c_str());
     return 1;
   }
-  // Only announce a count after a successful read and file publication.
-  // A redirected report must have the same contents as a file export.
-  log_write(out_fp ? LOG_STDOUT : LOG_STDERR,
-    "net-query: %s result(s) from %d shard(s)%s\n",
-    format_count(total_count).c_str(), shards_searched,
-    watchlist_searched ? " and the watchlist" : "");
-
   if (!out_fp && (fflush(stdout) != 0 || ferror(stdout))) {
     log_write(LOG_STDERR, "net-query: ERROR: stdout write failed\n");
     return 1;
   }
+
+  // Publish the count only once the report is committed or stdout has
+  // flushed successfully. A write error may first appear at that flush.
+  log_write(out_fp ? LOG_STDOUT : LOG_STDERR,
+    "net-query: %s result(s) from %d shard(s)%s\n",
+    format_count(total_count).c_str(), shards_searched,
+    watchlist_searched ? " and the watchlist" : "");
   return 0;
 }

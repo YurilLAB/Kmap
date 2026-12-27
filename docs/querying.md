@@ -33,6 +33,7 @@ kmap --data-dir kmap-data --search "inventory"
   JSON list with no matches is `[]`. A successful JSON count is an object
   such as `{"count":0}`. For both formats, stdout carries the report and
   stderr carries the startup banner and result summary when printing to stdout.
+  Kmap prints the query summary only after the report has been written successfully.
   Text reports collapse line breaks, including Unicode line and paragraph
   separators, so each record stays on one line. JSON preserves those characters
   and embedded zero bytes, and repairs invalid UTF-8.
