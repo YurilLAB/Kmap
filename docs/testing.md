@@ -14,6 +14,8 @@ On Linux, install the compiler/build dependencies described in the README, then:
 make -j2
 python3 tests/check_test_gate.py
 make -j2 check-kmap
+make check-ndiff
+python3 tests/cli_info_output.py ./kmap
 python3 tests/output_table_errors.py
 python3 tests/runtime_smoke.py ./kmap --artifacts test-results/runtime
 python3 tests/http_metadata_smoke.py ./kmap --artifacts test-results/http-metadata
@@ -74,6 +76,17 @@ the test executables sequentially.
 padding at buffer boundaries and repeated rendering. After building it, run
 `python3 tests/output_table_errors.py` to verify invalid dimensions and the
 4095-byte formatted cell limit in separate processes.
+
+The Linux help and version checks use GNU `stdbuf` and `/dev/full` to verify
+that both immediate and buffered write failures produce a diagnostic and a
+nonzero exit status. They also compare the short and long option aliases.
+
+The offline Ndiff tests run without an installed package. You can also use
+`(cd ndiff && python3 ndifftest.py)` before configuring Kmap. The suite
+checks declared XML encodings, UTF-8 output under different stdout encodings,
+verbose self-comparisons, multiple results, invalid input and exit status 2
+on I/O errors. The suite skips the write failure test when `/dev/full` is
+unavailable.
 
 The critical-state regressions also exercise the actual checkpoint, work-ownership,
 worker-joining and persistence-ordering helpers. They pause a claimed job before

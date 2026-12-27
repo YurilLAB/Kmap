@@ -150,6 +150,7 @@ The authors assume no liability for misuse.
 | [Querying](docs/querying.md) | Filters, CVE metadata and exports |
 | [Pivoting and topology](docs/pivoting-and-topology.md) | Fingerprint correlation and path graphs |
 | [Findings reports](docs/findings-report.md) | Reading generated results |
+| [Household inventory](docs/home-inventory.md) | Checking router records and comparing saved XML reports offline |
 | [Data model](docs/data-model.md) | Shards, schema and rescan semantics |
 | [Performance](docs/performance.md) / [benchmarks](bench/README.md) | Resource tuning and measurement methodology |
 | [Testing](docs/testing.md) | Local fixtures, regression checks, sanitizers and fuzzing |

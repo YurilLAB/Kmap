@@ -15,6 +15,7 @@ on:
       - "configure.ac"
       - "m4/**"
       - "tests/**"
+      - "ndiff/**"
       - "scripts/update_epss_kev.py"
       - "scripts/update_cves.py"
       - "scripts/add_cves.py"
@@ -72,6 +73,11 @@ jobs:
           # Runs every tests/*_test binary; each prints a pass/fail line and
           # exits non-zero on the first failed assertion.
           timeout 180 make -j2 check-kmap 2>&1 | tee test-results/unit.log
+
+      - name: Offline Ndiff tests and CLI output errors
+        run: |
+          timeout 60 make check-ndiff
+          python3 tests/cli_info_output.py ./kmap
 
       - name: Output table error diagnostics
         run: python3 tests/output_table_errors.py

@@ -77,8 +77,5 @@ If you installed Ndiff in another directory, you may have to add the
 modules directory to the PYTHONPATH environment variable.""", file=sys.stderr)
     sys.exit(1)
 
-import ndiff
-
 if __name__ == "__main__":
-    sys.excepthook = ndiff.excepthook
-    sys.exit(ndiff.main())
+    ndiff.run_main()

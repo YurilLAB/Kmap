@@ -520,6 +520,16 @@ static int parse_scanflags(char *arg) {
   return flagval;
 }
 
+// Help and version exit before the normal output cleanup. A previous write
+// may have failed even if this final flush has no buffered data left.
+static int info_output_status(FILE *stream, const char *name) {
+  if (fflush(stream) != 0 || ferror(stream)) {
+    fprintf(stderr, "Failed to write %s output to stdout.\n", name);
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}
+
 static void printusage() {
 
   printf("%s %s ( %s )\n"
@@ -1608,7 +1618,7 @@ void parse_options(int argc, char **argv) {
       break;
     case 'h':
       printusage();
-      exit(0);
+      exit(info_output_status(stdout, "help"));
       break;
     case '?':
       error("See the output of kmap -h for a summary of options.");
@@ -1938,7 +1948,7 @@ void parse_options(int argc, char **argv) {
       win_init();
 #endif
       display_kmap_version();
-      exit(0);
+      exit(info_output_status(o.kmap_stdout, "version"));
       break;
     case 'v':
       if (optarg && isdigit(optarg[0])) {

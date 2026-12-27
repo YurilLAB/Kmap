@@ -2,8 +2,13 @@
 
 # Unit tests for Ndiff.
 
+import contextlib
+import io
+import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 # Prevent loading PyXML
@@ -12,17 +17,9 @@ xml.__path__ = [x for x in xml.__path__ if "_xmlplus" not in x]
 
 import xml.dom.minidom
 
-import imp
-dont_write_bytecode = sys.dont_write_bytecode
-sys.dont_write_bytecode = True
-ndiff = imp.load_source("ndiff", "ndiff.py")
-for x in dir(ndiff):
-    if not x.startswith("_"):
-        globals()[x] = getattr(ndiff, x)
-sys.dont_write_bytecode = dont_write_bytecode
-del dont_write_bytecode
-
-import io
+from ndiff import (Address, Host, HostDiff, IPv4Address, IPv6Address, Port,
+                   PortDiff, Scan, ScanDiff, ScanDiffText, ScanDiffXML,
+                   Service, Table)
 
 
 class scan_test(unittest.TestCase):
@@ -325,7 +322,7 @@ class ScanDiffSub(ScanDiff):
 class scan_diff_test(unittest.TestCase):
     """Test the ScanDiff class."""
     def setUp(self):
-        self.blackhole = open("/dev/null", "w")
+        self.blackhole = open(os.devnull, "w")
 
     def tearDown(self):
         self.blackhole.close()
@@ -764,10 +761,148 @@ def host_apply_diff(host, diff):
     host.script_results.sort()
 
 
+class file_io_test(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.first = Path(directory.name) / "first input.xml"
+        self.second = Path(directory.name) / "second input.xml"
+        self.first.write_bytes(b'<kmaprun args="before"/>')
+
+    def compare(self, *options, encoding="utf-8", stdout=subprocess.PIPE):
+        return subprocess.run([sys.executable, "scripts/ndiff", *options,
+                               self.first, self.second], stdout=stdout,
+                              stderr=subprocess.PIPE, timeout=10,
+                              env=dict(os.environ, PYTHONPATH=".", PYTHONIOENCODING=encoding))
+
+    def test_declared_input_encoding(self):
+        for encoding in ("utf-8", "utf-16", "iso-8859-1"):
+            with self.subTest(encoding=encoding):
+                source = f'<?xml version="1.0" encoding="{encoding}"?><kmaprun args="café"/>'
+                self.second.write_bytes(source.encode(encoding))
+                scan = Scan()
+                scan.load_from_file(self.second)
+                self.assertEqual(scan.args, "café")
+
+    def test_xml_output_is_utf8(self):
+        self.second.write_bytes('<kmaprun args="café"/>'.encode("utf-8"))
+        for encoding in ("ascii", "latin-1", "utf-8"):
+            with self.subTest(encoding=encoding):
+                result = self.compare("--xml", encoding=encoding)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                document = xml.dom.minidom.parseString(result.stdout)
+                runs = document.getElementsByTagName("kmaprun")
+                self.assertEqual([run.getAttribute("args") for run in runs], ["before", "café"])
+
+    def test_text_output_keeps_encoding(self):
+        self.second.write_bytes('<kmaprun args="café"/>'.encode("utf-8"))
+        result = self.compare("--text", encoding="latin-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("café".encode("latin-1"), result.stdout)
+
+    def test_input_errors(self):
+        for source in (b"<unrelated/>", b"<kmaprun>", b'<kmaprun start="not a date"/>',
+                       b'<?xml version="1.0" encoding="unknown-encoding"?><kmaprun/>'):
+            with self.subTest(source=source):
+                self.second.write_bytes(source)
+                result = self.compare("--xml")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"second input.xml", result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
+    def test_write_errors(self):
+        self.second.write_bytes(b'<kmaprun args="after"/>')
+        for option in ("--text", "--xml"):
+            with self.subTest(option=option), open("/dev/full", "wb") as full:
+                result = self.compare(option, stdout=full)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"write", result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+                self.assertNotIn(b"Exception ignored", result.stderr)
+
+    def test_verbose_self_comparison(self):
+        # This bundled file contains results at both host and port level.
+        self.first = self.second = Path("test-scans/complex.xml")
+        for option in ("--text", "--xml"):
+            with self.subTest(option=option):
+                result = self.compare("-v", option)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout)
+                if option == "--xml":
+                    document = xml.dom.minidom.parseString(result.stdout)
+                    self.assertFalse(document.getElementsByTagName("portdiff"))
+                    self.assertTrue(document.getElementsByTagName("script"))
+
+    def test_custom_text_stream(self):
+        scans = [Scan(), Scan()]
+        for scan, note in zip(scans, ("paper", "card")):
+            scan.load(io.StringIO(
+                '<kmaprun><host><status state="up"/>'
+                '<hostnames><hostname name="printer"/></hostnames>'
+                f'<hostscript><script id="note" output="{note}"/></hostscript>'
+                '</host></kmaprun>'))
+        sink = io.StringIO()
+        ScanDiffText(*scans, f=sink).output()
+        self.assertIn("paper", sink.getvalue())
+        self.assertIn("card", sink.getvalue())
+
+    def test_multiple_results(self):
+        def document(notes):
+            return ('<kmaprun><host><status state="up"/>'
+                    '<hostnames><hostname name="printer"/></hostnames>'
+                    '<ports><port protocol="tcp" portid="2"><state state="closed"/>'
+                    f'{notes}</port></ports><hostscript>{notes}</hostscript>'
+                    '</host></kmaprun>').encode()
+
+        a = '<script id="note-a" output="ink"/>'
+        b = '<script id="note-b" output="paper"/>'
+        self.first.write_bytes(document(b + a))
+        for notes, status in ((a + b, 0), (a + b.replace("paper", "card"), 1)):
+            self.second.write_bytes(document(notes))
+            for option in ("--text", "--xml"):
+                with self.subTest(option=option, status=status):
+                    result = self.compare(option)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if status:
+                        self.assertIn(b"card", result.stdout)
+                        self.assertIn(b"paper", result.stdout)
+                        self.assertNotIn(b"ink", result.stdout)
+
+    def test_document_results(self):
+        for tag in ("prescript", "postscript"):
+            template = f'<kmaprun><{tag}><script id="note" output="ink"/></{tag}></kmaprun>'
+            self.first.write_bytes(template.encode())
+            self.second.write_bytes(template.replace("ink", "paper").encode())
+            for option in ("--text", "--xml"):
+                with self.subTest(tag=tag, option=option):
+                    result = self.compare(option)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"ink", result.stdout)
+                    self.assertIn(b"paper", result.stdout)
+                    if option == "--xml":
+                        xml_diff = xml.dom.minidom.parseString(result.stdout)
+                        self.assertEqual(len(xml_diff.getElementsByTagName(tag)), 1)
+
+    def test_skipped_element(self):
+        self.second.write_bytes(b'<kmaprun><host><ports>'
+                                b'<port protocol="tcp"><script id="note" output="text"/></port>'
+                                b'<port portid="2" protocol="tcp"><state state="closed"/></port>'
+                                b'</ports></host></kmaprun>')
+        scan = Scan()
+        with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+            scan.load_from_file(self.second)
+        self.assertIn("skipping", diagnostics.getvalue())
+        self.assertEqual(list(scan.hosts[0].ports), [(2, "tcp")])
+        self.assertEqual(scan.hosts[0].ports[(2, "tcp")].script_results, [])
+
+
 def call_quiet(args, **kwargs):
-    """Run a command with subprocess.call and hide its output."""
-    return subprocess.call(args, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, env={'PYTHONPATH': "."}, **kwargs)
+    """Run the CLI with the test interpreter and discard its output."""
+    return subprocess.run([sys.executable, *args], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONPATH="."),
+                          timeout=10, **kwargs).returncode
 
 
 class exit_code_test(unittest.TestCase):

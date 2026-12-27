@@ -12,6 +12,7 @@
 #
 # Original author was David Fifield based on a design by Michael Pattrick
 
+import contextlib
 import datetime
 import difflib
 import getopt
@@ -65,10 +66,14 @@ class Scan(object):
         parser.setEntityResolver(OverrideEntityResolver())
         parser.setContentHandler(handler)
         parser.parse(f)
+        self.pre_script_results.sort()
+        self.post_script_results.sort()
 
     def load_from_file(self, filename):
         """Load a scan from the Kmap XML file with the given filename."""
-        with open(filename, "r") as f:
+        # Give SAX the bytes so the BOM and XML declaration determine the
+        # encoding, independent of the user's locale.
+        with open(filename, "rb") as f:
             self.load(f)
 
     def write_kmaprun_open(self, writer):
@@ -424,6 +429,11 @@ class ScriptResult(object):
     def __ne__(self, other):
         return not self.__eq__(other)
 
+    def __lt__(self, other):
+        # diff_lists merges by id. A stable sort retains the original
+        # order of multiple results with the same id.
+        return self.id < other.id
+
     def get_lines(self):
         result = []
         lines = self.output.splitlines()
@@ -546,7 +556,7 @@ class ScanDiff(object):
                 self.scan_a.pre_script_results, self.scan_b.pre_script_results)
         self.output_pre_scripts(pre_script_result_diffs)
 
-        cost = 0
+        cost = sum(d.changed for d in pre_script_result_diffs)
         # Currently we never consider diffing hosts with a different id
         # (address or host name), which could lead to better diffs.
         for host_a, host_b in host_pairs(self.scan_a.hosts, self.scan_b.hosts):
@@ -559,6 +569,7 @@ class ScanDiff(object):
                 self.scan_a.post_script_results,
                 self.scan_b.post_script_results)
         self.output_post_scripts(post_script_result_diffs)
+        cost += sum(d.changed for d in post_script_result_diffs)
 
         self.output_ending()
 
@@ -720,7 +731,7 @@ class HostDiff(object):
 
         self.script_result_diffs = ScriptResultDiff.diff_lists(
                 self.host_a.script_results, self.host_b.script_results)
-        self.cost += len(self.script_result_diffs)
+        self.cost += sum(d.changed for d in self.script_result_diffs)
 
     def include_diff(self, diff):
         # Don't include the diff if the states are only extraports. Include all
@@ -805,7 +816,7 @@ class HostDiff(object):
 
         print_script_result_diffs_text("Host script results",
             host_a.script_results, host_b.script_results,
-            self.script_result_diffs)
+            self.script_result_diffs, f)
 
     def to_dom_fragment(self, document):
         host_a = self.host_a
@@ -962,7 +973,7 @@ class PortDiff(object):
 
         self.script_result_diffs = ScriptResultDiff.diff_lists(
                 self.port_a.script_results, self.port_b.script_results)
-        self.cost += len(self.script_result_diffs)
+        self.cost += sum(d.changed for d in self.script_result_diffs)
 
     # PortDiffs are inserted into a Table and then printed, not printed out
     # directly. That's why this class has append_to_port_table instead of
@@ -980,7 +991,7 @@ class PortDiff(object):
             self.port_b.service.name_string(),
             self.port_b.service.version_string()]
         if a_columns == b_columns:
-            if verbose or self.script_result_diffs > 0:
+            if verbose or self.script_result_diffs:
                 table.append([" "] + a_columns)
         else:
             if not host_a.is_extraports(self.port_a.state):
@@ -1035,6 +1046,8 @@ class ScriptResultDiff(object):
         """One of sr_a and sr_b may be None."""
         self.sr_a = sr_a
         self.sr_b = sr_b
+        # Verbose mode includes identical results for display only.
+        self.changed = sr_a is None or sr_b is None or sr_a != sr_b
 
     def diff_lists(a, b):
         """Return a list of ScriptResultDiffs from two sorted lists of
@@ -1088,9 +1101,7 @@ class ScriptResultDiff(object):
 
     def to_dom_fragment(self, document):
         frag = document.createDocumentFragment()
-        if (self.sr_a is not None and
-                self.sr_b is not None and
-                self.sr_a == self.sr_b):
+        if not self.changed:
             frag.appendChild(self.sr_a.to_dom_fragment(document))
         else:
             if self.sr_a is not None:
@@ -1225,6 +1236,8 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         """This method keeps track of element_stack. The real parsing work is
         done in the _start_*() handlers. This is to make it easy for them to
         bail out on error."""
+        if not self.element_stack and name != "kmaprun":
+            raise xml.sax.SAXException(f"expected <kmaprun>, found <{name}>")
         handler = self._start_elem_handlers.get(name)
         if handler is not None and not self.skip_over:
             handler(name, attrs)
@@ -1387,7 +1400,8 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         elif self.parent_element() == "hostscript":
             self.current_host.script_results.append(result)
         elif self.parent_element() == "port":
-            self.current_port.script_results.append(result)
+            if self.current_port is not None:
+                self.current_port.script_results.append(result)
         else:
             warn("%s element not inside prescript, postscript, hostscript, "
                     "or port element; ignoring." % name)
@@ -1417,8 +1431,10 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         self.skip_over = False
 
     def _end_port(self, name):
-        self.current_port.script_results.sort()
-        self.current_port = None
+        # _start_port may have warned and skipped this element.
+        if self.current_port is not None:
+            self.current_port.script_results.sort()
+            self.current_port = None
 
 
 class XMLWriter (xml.sax.saxutils.XMLGenerator):
@@ -1427,8 +1443,12 @@ class XMLWriter (xml.sax.saxutils.XMLGenerator):
         self.f = f
 
     def frag(self, frag):
-        for node in frag.childNodes:
-            node.writexml(self.f, newl="\n")
+        # Preserve element wrappers for pre- and post-scan results.
+        if frag.nodeType == frag.DOCUMENT_FRAGMENT_NODE:
+            for node in frag.childNodes:
+                node.writexml(self.f, newl="\n")
+        else:
+            frag.writexml(self.f, newl="\n")
 
     def frag_a(self, frag):
         self.startElement("a", {})
@@ -1479,7 +1499,7 @@ def main():
     for o, a in opts:
         if o == "-h" or o == "--help":
             usage()
-            sys.exit(0)
+            return 0
         elif o == "-v" or o == "--verbose":
             verbose = True
         elif o == "--text":
@@ -1497,21 +1517,28 @@ def main():
     if output_format is None:
         output_format = "text"
 
-    filename_a = input_filenames[0]
-    filename_b = input_filenames[1]
-
-    try:
-        scan_a = Scan()
-        scan_a.load_from_file(filename_a)
-        scan_b = Scan()
-        scan_b.load_from_file(filename_b)
-    except IOError as e:
-        print("Can't open file: %s" % str(e), file=sys.stderr)
-        sys.exit(EXIT_ERROR)
+    scan_a, scan_b = Scan(), Scan()
+    for scan, filename in zip((scan_a, scan_b), input_filenames):
+        try:
+            scan.load_from_file(filename)
+        except OSError as e:
+            print("Can't open file: %s" % e, file=sys.stderr)
+            return EXIT_ERROR
+        except xml.sax.SAXParseException as e:
+            # The parser includes the filename, line and column.
+            print(f"Can't parse XML: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        except (xml.sax.SAXException, ValueError, OverflowError, LookupError) as e:
+            print(f"Can't parse {filename}: {e}", file=sys.stderr)
+            return EXIT_ERROR
 
     if output_format == "text":
         diff = ScanDiffText(scan_a, scan_b)
     elif output_format == "xml":
+        # XMLWriter declares UTF-8, even when redirected stdout defaults to
+        # a legacy encoding. Text output still uses the user's encoding.
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         diff = ScanDiffXML(scan_a, scan_b)
     cost = diff.output()
 
@@ -1529,7 +1556,17 @@ def excepthook(type, value, tb):
 
 def run_main():
     sys.excepthook = excepthook
-    sys.exit(main())
+    try:
+        status = main()
+        sys.stdout.flush()
+    except (OSError, UnicodeError) as e:
+        # A second failed flush at interpreter shutdown would replace the
+        # documented error status with Python's exit code 120.
+        with contextlib.suppress(OSError, UnicodeError):
+            sys.stdout.close()
+        print(f"Can't write output: {e}", file=sys.stderr)
+        status = EXIT_ERROR
+    sys.exit(status)
 
 if __name__ == "__main__":
     run_main()
