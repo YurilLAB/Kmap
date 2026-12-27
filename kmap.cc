@@ -211,10 +211,6 @@ static double parse_float_arg(const char *name, const char *arg,
   return v;
 }
 
-/* Parse Kmap-specific long options (--default-creds, --net-scan, etc.).
- * Extracted into a separate function to avoid hitting MSVC's
- * "blocks nested too deeply" (C1061) limit in the main option parser.
- * Returns true if the option was handled, false otherwise. */
 static void auto_enable_sv(const char *reason) {
   if (!o.servicescan) {
     o.servicescan = true;
@@ -223,7 +219,28 @@ static void auto_enable_sv(const char *reason) {
   }
 }
 
-static bool parse_kmap_option(const char *name, const char *arg) {
+/* Parse Kmap-specific long options (--default-creds, --net-scan, etc.).
+ * Extracted into a separate function to avoid hitting MSVC's
+ * "blocks nested too deeply" (C1061) limit in the main option parser.
+ * Returns true if the option was handled, false otherwise. */
+static bool parse_kmap_option(const char *name, const char *arg, bool separate_arg) {
+  // getopt consumes the next token even if it looks like an option. An
+  // incomplete export must never replace a file named e.g. "--nq-count".
+  // --option=-value and ./-filename remain unambiguous.
+  auto save_catalog_arg = [&](char *&field, bool output = false) {
+    if (!arg || !*arg)
+      fatal("--%s requires a nonempty value. See --help-data.", name);
+    if (separate_arg && arg[0] == '-' && arg[1] != '\0')
+      fatal("--%s needs a value. For a value beginning with '-' use --%s=VALUE. See --help-data.",
+            name, name);
+    char *next = nullptr;
+    if (!output || strcmp(arg, "-") != 0) {
+      next = strdup(arg);
+      if (!next) fatal("Out of memory reading --%s.", name);
+    }
+    free(field);
+    field = next;
+  };
   /* --default-creds / --web-recon / --cve-map */
   if (strcmp(name, "default-creds") == 0) {
     o.default_creds = true; auto_enable_sv("--default-creds"); return true;
@@ -310,7 +327,7 @@ static bool parse_kmap_option(const char *name, const char *arg) {
   } else if (strcmp(name, "no-builtin-excludes") == 0) {
     o.net_no_builtin_excludes = true; return true;
   } else if (strcmp(name, "data-dir") == 0) {
-    o.net_data_dir = strdup(arg); return true;
+    save_catalog_arg(o.net_data_dir); return true;
   } else if (strcmp(name, "findings-dir") == 0) {
     o.net_findings_dir = strdup(arg); return true;
   } else if (strcmp(name, "watchlist") == 0) {
@@ -323,9 +340,9 @@ static bool parse_kmap_option(const char *name, const char *arg) {
     o.nq_port = parse_int_arg("nq-port", arg, 1, 65535);
     return true;
   } else if (strcmp(name, "nq-service") == 0) {
-    o.net_query = true; o.nq_service = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_service); return true;
   } else if (strcmp(name, "nq-cve") == 0) {
-    o.net_query = true; o.nq_cve = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_cve); return true;
   } else if (strcmp(name, "nq-min-cvss") == 0) {
     o.net_query = true;
     o.nq_min_cvss = static_cast<float>(
@@ -339,13 +356,13 @@ static bool parse_kmap_option(const char *name, const char *arg) {
         parse_float_arg("nq-min-epss", arg, 0.0, 1.0));
     return true;
   } else if (strcmp(name, "nq-web-title") == 0) {
-    o.net_query = true; o.nq_web_title = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_web_title); return true;
   } else if (strcmp(name, "nq-web-server") == 0) {
-    o.net_query = true; o.nq_web_server = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_web_server); return true;
   } else if (strcmp(name, "nq-ip-range") == 0) {
-    o.net_query = true; o.nq_ip_range = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_ip_range); return true;
   } else if (strcmp(name, "nq-output") == 0) {
-    o.net_query = true; o.nq_output = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_output, true); return true;
   } else if (strcmp(name, "nq-count") == 0) {
     o.net_query = true; o.nq_count = true; return true;
   } else if (strcmp(name, "nq-asn") == 0) {
@@ -353,15 +370,15 @@ static bool parse_kmap_option(const char *name, const char *arg) {
     o.nq_asn = parse_asn_arg("nq-asn", arg);
     return true;
   } else if (strcmp(name, "nq-country") == 0) {
-    o.net_query = true; o.nq_country = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_country); return true;
   } else if (strcmp(name, "nq-device") == 0) {
-    o.net_query = true; o.nq_device = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_device); return true;
   } else if (strcmp(name, "nq-tag") == 0) {
-    o.net_query = true; o.nq_tag = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_tag); return true;
   } else if (strcmp(name, "nq-format") == 0) {
     if (strcmp(arg, "text") != 0 && strcmp(arg, "json") != 0)
       fatal("--nq-format must be one of: text, json");
-    o.net_query = true; o.nq_format = strdup(arg); return true;
+    o.net_query = true; save_catalog_arg(o.nq_format); return true;
   /* --net-cluster options */
   } else if (strcmp(name, "net-cluster") == 0) {
     o.net_cluster = true; o.nc_ip = strdup(arg); return true;
@@ -392,9 +409,9 @@ static bool parse_kmap_option(const char *name, const char *arg) {
     o.entity_graph = true; o.eg_format = strdup(arg); return true;
   /* --search options (FTS5 full-text / faceted search) */
   } else if (strcmp(name, "search") == 0) {
-    o.do_search = true; o.search_query = strdup(arg); return true;
+    o.do_search = true; save_catalog_arg(o.search_query); return true;
   } else if (strcmp(name, "search-output") == 0) {
-    o.do_search = true; o.search_output = strdup(arg); return true;
+    o.do_search = true; save_catalog_arg(o.search_output, true); return true;
   } else if (strcmp(name, "search-limit") == 0) {
     o.do_search = true;
     o.search_limit = parse_int_arg("search-limit", arg, 1, 1000000);
@@ -402,7 +419,7 @@ static bool parse_kmap_option(const char *name, const char *arg) {
   } else if (strcmp(name, "search-format") == 0) {
     if (strcmp(arg, "text") != 0 && strcmp(arg, "json") != 0)
       fatal("--search-format must be one of: text, json");
-    o.do_search = true; o.search_format = strdup(arg); return true;
+    o.do_search = true; save_catalog_arg(o.search_format); return true;
   /* --tracemap options */
   } else if (strcmp(name, "tracemap") == 0) {
     o.tracemap_targets = strdup(arg); return true;
@@ -542,16 +559,19 @@ static void print_data_help() {
     "  --search QUERY       One FTS5 expression. Quote it in the shell if it contains spaces.\n"
     "  --search-limit N     Maximum rows (default: 100, range: 1 to 1000000)\n"
     "  --search-format FMT  text (default) or json\n"
-    "  --search-output FILE Save the result instead of printing it\n"
+    "  --search-output FILE Write to FILE or use - for stdout\n"
     "\n"
     "List or count records\n"
     "  kmap --data-dir kmap-data --net-query --nq-count --nq-format json\n"
     "  --net-query          List saved records. See --help for filters.\n"
     "  --nq-count           Return the count only\n"
     "  --nq-format FMT      text (default) or json\n"
-    "  --nq-output FILE     Save the result instead of printing it\n"
+    "  --nq-output FILE     Write to FILE or use - for stdout\n"
     "\n"
+    "Omit the output option or use - for stdout. Diagnostics go to stderr.\n"
+    "Use ./- for a file named - and --option=VALUE for values starting with a dash.\n"
     "Use a separate filename for exports. A successful export replaces the file.\n"
+    "Scan output flags and --append-output cannot be combined with these commands.\n"
     "Check the exit status before using the result. No matches is a successful result.\n",
     stdout);
 }
@@ -1482,7 +1502,8 @@ void parse_options(int argc, char **argv) {
           if (!Color::parse_mode(optarg, cmode))
             fatal("Invalid --color value '%s'. Use: always, never, or auto", optarg);
           Color::set_mode(cmode);
-        } else if (parse_kmap_option(long_options[option_index].name, optarg)) {
+        } else if (parse_kmap_option(long_options[option_index].name, optarg,
+                                     optind > 0 && optarg == argv[optind - 1])) {
           /* Handled by parse_kmap_option() -- Kmap-specific options
              extracted to avoid MSVC C1061 "blocks nested too deeply" */
         } else if (strcmp(long_options[option_index].name, "thc") == 0) {
@@ -2153,15 +2174,12 @@ void  apply_delayed_options() {
   // ISO 8601 date/time -- http://www.cl.cam.ac.uk/~mgk25/iso-time.html
   if (strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M %z", &local_time) <= 0)
     fatal("Unable to properly format time");
-  /* Keep query/search JSON and every graph format pipeable on stdout. */
-  const bool query_json_stdout = o.net_query && o.nq_format &&
-      strcmp(o.nq_format, "json") == 0 && (!o.nq_output || !o.nq_output[0]);
-  const bool search_json_stdout = o.do_search && o.search_format &&
-      strcmp(o.search_format, "json") == 0 && (!o.search_output || !o.search_output[0]);
+  /* Keep saved report data separate from the startup banner in every format. */
+  const bool catalog_stdout = (o.net_query && !o.nq_output) || (o.do_search && !o.search_output);
   const bool graph_stdout =
       (o.net_cluster && (!o.nc_output || !o.nc_output[0])) ||
       (o.entity_graph && (!o.eg_output || !o.eg_output[0]));
-  const int startup_log = query_json_stdout || search_json_stdout || graph_stdout
+  const int startup_log = catalog_stdout || graph_stdout
       ? LOG_STDERR : (LOG_STDOUT | LOG_SKID);
   log_write(startup_log, "Starting %s %s ( %s ) at %s\n", KMAP_NAME, KMAP_VERSION, KMAP_URL, tbuf);
   if (o.verbose) {
@@ -2511,10 +2529,16 @@ int kmap_main(int argc, char *argv[]) {
       fatal("Run saved-data queries separately from other commands. See --help-data.");
     if (optind < argc)
       fatal("Unexpected argument. Quote multiword searches as one argument. See --help-data.");
-    if ((o.search_output && !*o.search_output) || (o.nq_output && !*o.nq_output))
-      fatal("An export requires a filename. Omit the output option to use stdout. See --help-data.");
-    if (o.net_data_dir && !*o.net_data_dir)
-      fatal("--data-dir requires a directory. See --help-data.");
+    // apply_delayed_options opens scan logs before dispatching the command.
+    // Reject these combinations here, while any previous report is intact.
+    if (delayed_options.normalfilename || delayed_options.machinefilename ||
+        delayed_options.kiddiefilename || delayed_options.xmlfilename ||
+        delayed_options.jsonfilename || o.report_file || o.append_output)
+      fatal("Scan output options and --append-output cannot be used with saved data. "
+            "Use --%s-output FILE to replace a report. See --help-data.",
+            o.do_search ? "search" : "nq");
+    if (o.do_search && (!o.search_query || !o.search_query[strspn(o.search_query, " \t\n\r\f\v")]))
+      fatal("--search requires a nonempty query. See --help-data.");
   }
 
   if (o.debugging)

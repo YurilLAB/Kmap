@@ -423,6 +423,101 @@ class CatalogFiles(unittest.TestCase):
                 result = self.invoke(*options, success=False)
                 self.assertIn(b"--help-data", result.stderr)
 
+    def test_option_like_filenames(self):
+        self.create_store()
+        for mode in MODES:
+            for value in ("--nq-count", "--help-data", "--", "-h", "-nq-count", "--nq-format=json"):
+                with self.subTest(mode=mode[0], value=value):
+                    path = self.data / value
+                    path.write_bytes(PREVIOUS)
+                    result = self.invoke(*mode, value, success=False)
+                    self.assertIn(mode[-1].encode(), result.stderr)
+                    self.assertIn(b"--help-data", result.stderr)
+                    self.assertFalse(result.stdout)
+                    self.assertEqual(path.read_bytes(), PREVIOUS)
+            # An explicit assignment or a relative path is unambiguous.
+            for args in ((mode[-1] + "=--help-data",), (mode[-1], "./--help-data")):
+                with self.subTest(mode=mode[0], args=args):
+                    self.invoke(*mode[:-1], *args)
+                    row, = json.loads((self.data / "--help-data").read_bytes())
+                    self.assertEqual(row["service"], "inventory")
+
+    def test_ambiguous_values_fail_before_export(self):
+        self.create_store()
+        self.output.write_bytes(PREVIOUS)
+        for option in ("--nq-service", "--nq-cve", "--nq-country", "--nq-tag",
+                       "--nq-ip-range", "--nq-web-title", "--nq-web-server", "--nq-device",
+                       "--data-dir", "--search"):
+            mode = MODES[1] if option == "--search" else MODES[0]
+            for value in ("", "--nq-count"):
+                with self.subTest(option=option, value=value):
+                    result = self.invoke(*mode, self.output, option, value, success=False)
+                    self.assertIn(option.encode(), result.stderr)
+                    self.assertIn(b"--help-data", result.stderr)
+                    self.assertFalse(result.stdout)
+                    self.assertEqual(self.output.read_bytes(), PREVIOUS)
+        # A leading dash remains usable in an explicit value.
+        result = self.invoke("--net-query", "--nq-format=json", "--nq-service=--help-data")
+        self.assertEqual(json.loads(result.stdout), [])
+
+    def test_reject_scan_outputs_before_open(self):
+        # Scan logs used to open before selecting a saved-data command.
+        files = [self.data / ("existing" + ext) for ext in ("", ".xml", ".kmap", ".gkmap")]
+        for path in files:
+            path.write_bytes(PREVIOUS)
+        for mode in MODES:
+            for option in ("-oN", "-oS", "-oG", "-oX", "-oJ", "-oA", "--report", "--append-output"):
+                with self.subTest(mode=mode[0], option=option):
+                    args = (option,) if option == "--append-output" else (option, "existing")
+                    result = self.invoke(*args, *mode, self.output, success=False)
+                    self.assertIn(mode[-1].encode(), result.stderr)
+                    self.assertIn(b"--help-data", result.stderr)
+                    self.assertFalse(result.stdout)
+                    self.assertFalse(self.output.exists())
+                    for path in files:
+                        self.assertEqual(path.read_bytes(), PREVIOUS)
+        self.invoke("--net-query", "--nq-count", "-oX", "existing", success=False)
+        self.assertEqual(files[1].read_bytes(), PREVIOUS)
+
+    def test_stream_and_file_match(self):
+        self.create_store()
+        dash = self.data / "-"
+        for mode in MODES:
+            for format_name in ("json", "text"):
+                for extra in ((), ("--nq-count",)) if mode == MODES[0] else ((),):
+                    with self.subTest(mode=mode[0], format=format_name, extra=extra):
+                        args = (*mode[:-2], format_name, *extra)
+                        self.invoke(*args, mode[-1], self.output)
+                        expected = self.output.read_bytes()
+                        dash.write_bytes(PREVIOUS)
+                        for destination in ((), (mode[-1], "-"), (mode[-1] + "=-",)):
+                            result = self.invoke(*args, *destination)
+                            self.assertEqual(result.stdout, expected)
+                            self.assertEqual(dash.read_bytes(), PREVIOUS)
+                        self.invoke(*args, mode[-1], "./-")
+                        self.assertEqual(dash.read_bytes(), expected)
+
+    @patch.dict(ENV)
+    def test_repeated_options_use_last_value(self):
+        self.create_store()
+        if os.environ.get("KMAP_TEST_LSAN") == "1":
+            # Instrument only the Kmap subprocess, leaving the test runner alone.
+            library = subprocess.check_output(["g++", "-print-file-name=liblsan.so"],
+                                              text=True).strip()
+            self.assertTrue(Path(library).is_file(), "LeakSanitizer runtime missing")
+            ENV.update(LD_PRELOAD=library, LSAN_OPTIONS="exitcode=23:fast_unwind_on_malloc=0")
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                flags = ("--nq-service", "paper") if mode == MODES[0] else ("--search", "paper")
+                last = ("--nq-service", "inventory") if mode == MODES[0] else ("--search", "inventory")
+                self.output.write_bytes(PREVIOUS)
+                args = (*flags, mode[-3], "text", mode[-1], self.output)
+                result = self.invoke(*(args * 20), *last, mode[-3], "json", mode[-1], "-")
+                row, = json.loads(result.stdout)
+                self.assertEqual(row["service"], "inventory")
+                self.assertEqual(self.output.read_bytes(), PREVIOUS)
+                self.assertFalse((self.data / "-").exists())
+
     def test_json_diagnostics(self):
         for options in (
             ("--net-query", "--nq-format", "json", "--nq-country", "12"),

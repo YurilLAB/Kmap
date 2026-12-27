@@ -911,8 +911,8 @@ int run_net_query(const char *data_dir,
     return 1;
   }
   // Only announce a count after a successful read and file publication.
-  // Keep stdout JSON free of diagnostics.
-  log_write(emit_json && !out_fp ? LOG_STDERR : LOG_STDOUT,
+  // A redirected report must have the same contents as a file export.
+  log_write(out_fp ? LOG_STDOUT : LOG_STDERR,
     "net-query: %s result(s) from %d shard(s)%s\n",
     format_count(total_count).c_str(), shards_searched,
     watchlist_searched ? " and the watchlist" : "");

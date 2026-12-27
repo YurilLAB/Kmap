@@ -23,16 +23,44 @@ kmap --data-dir kmap-data --search "inventory"
 - `--data-dir` selects the catalog. `--datadir` locates Kmap program resources.
 - Choose one command per invocation. Keep `--nq-*` and `--search-*` options
   with their respective commands. Extra positional words cause an error.
+  Omit unused filters. An empty option value is an error. Repeating a
+  single-value option uses the last valid setting.
 - Quote a multiword search so the shell passes one argument. SQLite parses
   that argument as an [FTS5 expression](https://sqlite.org/fts5.html#full_text_query_syntax).
   An empty, whitespace-only or malformed expression fails even in an empty directory.
   The default limit is 100 rows. `--search-limit` accepts 1 through 1,000,000.
 - For scripts, check the exit status before reading the result. A successful
   JSON list with no matches is `[]`. A successful JSON count is an object
-  such as `{"count":0}`. Diagnostics for JSON sent to stdout go to stderr.
+  such as `{"count":0}`. For both formats, stdout carries the report and
+  stderr carries the startup banner and result summary when printing to stdout.
   Text reports collapse line breaks, including Unicode line and paragraph
   separators, so each record stays on one line. JSON preserves those characters
   and embedded zero bytes, and repairs invalid UTF-8.
+
+## Select the output destination
+
+Omit the output option or give it `-` to write to standard output.
+For example, this prints just the count on stdout.
+
+```sh
+kmap --data-dir kmap-data --net-query --nq-count --nq-output -
+```
+
+For a regular file, use the command's own output option. These commands
+replace the named report after a successful export. Scan log options
+(`-oN`, `-oX`, `-oG`, `-oS`, `-oJ`, `-oA`, `--report`) and `--append-output`
+cause an error before opening a report.
+
+```sh
+kmap --data-dir kmap-data --search "inventory" --search-format json --search-output inventory.json
+```
+
+If a value begins with a dash, attach it using `=` so it cannot be mistaken
+for another option. Use `--search-output=--report.json` or
+`--search-output ./--report.json` for a file called `--report.json`.
+Use `./-` as the path for a file literally named `-`. Shell redirection
+opens the destination before Kmap starts, so use the file option to
+preserve a previous report if a read or write fails.
 
 ## Keep the catalog and reports separate
 
