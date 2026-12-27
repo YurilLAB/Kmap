@@ -325,7 +325,23 @@ static void topology_caller_rollback() {
   }
 }
 
+static void search_error_recovery() {
+  sqlite3 *db = fixture();
+  sql(db, "UPDATE hosts SET service='inventory'");
+  const auto before = snapshot(db);
+  std::string error;
+  const std::string oversized(2000, 'a');
+  CHECK(net_db_search_fts(db, oversized.c_str(), 1, &error).empty());
+  CHECK(error == sqlite3_errstr(SQLITE_TOOBIG));
+  std::printf("oversized search diagnostic: %s\n", error.c_str());
+  CHECK(net_db_search_fts(db, "inventory", 1, &error).size() == 1);
+  CHECK(error.empty());
+  CHECK(snapshot(db) == before);
+  close_db(db);
+}
+
 int main() {
+  search_error_recovery();
   for(bool transaction:{false,true})for(size_t length:{16u,800u,999u,1000u,1001u,2000u})boundary(length,transaction);
   enrichment_fields();neighboring_writes();
   optional_values();metadata_bind_positions();caller_rolls_back();

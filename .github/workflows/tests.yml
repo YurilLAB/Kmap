@@ -114,6 +114,10 @@ jobs:
       - name: Upgraded services drop stored CVEs (owned loopback net-scan)
         run: python3 tests/cve_upgrade_contracts.py ./kmap --artifacts test-results/cve-upgrade
 
+      - name: Saved-data CLI, failed writes and report preservation
+        timeout-minutes: 2
+        run: python3 tests/catalog_files.py ./kmap -v
+
       - name: Offline query smoke (isolated legacy SQLite fixtures)
         run: python3 tests/query_smoke.py ./kmap --artifacts test-results/query
 

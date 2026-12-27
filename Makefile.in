@@ -281,7 +281,8 @@ KMAP_TESTS = tests/kmap_dns_test tests/expr_match_test tests/os_profile_test \
 	tests/persistence_boundary_test tests/report_lifetime_test tests/enrichment_store_test \
 	tests/watchlist_state_test tests/watchlist_targets_test tests/http_headers_test \
 	tests/graph_read_test tests/string_pool_test tests/jarm_probe_test \
-	tests/net_enrich_cpe_test tests/stored_json_test tests/output_table_test
+	tests/net_enrich_cpe_test tests/stored_json_test tests/output_table_test \
+	tests/progress_output_test
 
 clean-tests:
 	@rm -f $(KMAP_TESTS)
@@ -380,7 +381,7 @@ tests/checkpoint_persistence_test: scan_checkpoint.h
 tests/scheduler_progress_test: work_progress.h
 tests/joined_workers_test: joined_workers.h
 tests/persistence_boundary_test: persistence_boundary.h scan_checkpoint.h joined_workers.h
-tests/net_db_failure_test: net_db.h
+tests/net_db_failure_test: net_db.h store_output.h
 tests/net_db_bind_test: net_db.h enrichment_store.h net_enrich.h net_fp_helpers.h topology_store.h tracemap.h
 tests/net_db_lifecycle_test: net_db.h entity_graph.h third-party/nlohmann/json.hpp
 tests/net_db_failure_test tests/net_db_bind_test tests/net_db_lifecycle_test tests/report_lifetime_test tests/enrichment_store_test tests/watchlist_state_test tests/watchlist_targets_test tests/graph_read_test tests/stored_json_test: CPPFLAGS += -I.
@@ -391,6 +392,8 @@ tests/watchlist_targets_test: watchlist_targets.h net_db.h
 tests/http_headers_test: http_headers.h
 tests/string_pool_test: string_pool.h
 tests/output_table_test: KmapOutputTable.h
+tests/progress_output_test: CPPFLAGS += -I.
+tests/progress_output_test: timing.h KmapOps.h output.h
 tests/jarm_probe_test: jarm.h
 tests/net_enrich_cpe_test: net_enrich.h
 net_scan.o: watchlist_targets.h

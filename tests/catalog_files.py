@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Offline checks of catalog file publication and saved-data CLI diagnostics."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from query_smoke import write_store
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / "kmap"
+ENV = dict(os.environ, KMAP_NO_ASN="1", KMAP_NO_DNS="1")
+ENV.pop("KMAP_ARGS", None)
+PREVIOUS = b"last complete export\n"
+MODES = (
+    ("--net-query", "--nq-format", "json", "--nq-output"),
+    ("--search", "inventory", "--search-format", "json", "--search-output"),
+)
+
+
+class CatalogFiles(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.store = self.data / "watchlist.db"
+        self.output = self.data / "saved report.json"
+
+    def invoke(self, *args, success=True, **kwargs):
+        location = () if "--data-dir" in args else ("--data-dir", ".")
+        result = subprocess.run([str(BINARY), "--datadir", str(ROOT), *location, *args],
+                                cwd=self.data, env=ENV, capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=10, **kwargs)
+        self.assertEqual(result.returncode, 0 if success else 1, (args, result.stderr, result.stdout))
+        self.assertFalse(list(self.data.glob(".kmap-output-*")), "temporary export left behind")
+        return result
+
+    def create_store(self):
+        write_store(self.store, [("192.0.2.9", 100, "inventory", 200)])
+
+    def test_watchlist_is_never_an_output(self):
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                self.store.unlink(missing_ok=True)
+                self.create_store()
+                before = self.store.read_bytes()
+                result = self.invoke(*mode, self.store.name, success=False)
+                self.assertIn(b"aliases a store file", result.stderr)
+                self.assertEqual(self.store.read_bytes(), before)
+                with closing(sqlite3.connect(self.store)) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM hosts").fetchone(), (1,))
+
+    def test_reserved_names(self):
+        for mode in MODES:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                with self.subTest(mode=mode[0], suffix=suffix):
+                    path = self.data / ("watchlist.db" + suffix)
+                    path.unlink(missing_ok=True)
+                    result = self.invoke(*mode, path, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertFalse(path.exists())
+
+    @unittest.skipIf(os.name == "nt", "link creation requires additional Windows privileges")
+    def test_links(self):
+        self.create_store()
+        before = self.store.read_bytes()
+        for link in (os.link, os.symlink):
+            link(self.store, self.output)
+            for mode in MODES:
+                with self.subTest(mode=mode[0], link=link.__name__):
+                    result = self.invoke(*mode, self.output, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertEqual(self.store.read_bytes(), before)
+            self.output.unlink()
+
+    def test_existing_sidecars(self):
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = self.data / ("watchlist.db" + suffix)
+            for mode in MODES:
+                with self.subTest(mode=mode[0], suffix=suffix):
+                    sidecar.write_bytes(PREVIOUS)
+                    result = self.invoke(*mode, sidecar, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertEqual(sidecar.read_bytes(), PREVIOUS)
+
+    @unittest.skipIf(os.name == "nt", "symbolic links require additional Windows privileges")
+    def test_export_link(self):
+        self.create_store()
+        target = self.data / "report.json"
+        self.output.symlink_to(target.name)
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                target.unlink(missing_ok=True)
+                self.invoke(*mode, self.output, success=False)
+                self.assertTrue(self.output.is_symlink())
+                self.assertFalse(target.exists())
+                target.write_bytes(PREVIOUS)
+                self.invoke(*mode, self.output)
+                self.assertTrue(self.output.is_symlink())
+                self.assertEqual(json.loads(target.read_bytes())[0]["service"], "inventory")
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_permissions_and_other_hard_links(self):
+        backup = self.data / "backup.json"
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                self.output.unlink(missing_ok=True)
+                self.invoke(*mode, self.output)
+                self.assertEqual(self.output.stat().st_mode & 0o077, 0)
+                self.output.write_bytes(PREVIOUS)
+                self.output.chmod(0o640)
+                os.link(self.output, backup)
+                self.invoke(*mode, self.output)
+                self.assertEqual(self.output.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(backup.read_bytes(), PREVIOUS)
+                backup.unlink()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
+    def test_pipe_keeps_streaming(self):
+        os.mkfifo(self.output)
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                reader = os.open(self.output, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    self.invoke(*mode, self.output)
+                    self.assertEqual(json.loads(os.read(reader, 4096)), [])
+                    self.assertTrue(self.output.is_fifo())
+                finally:
+                    os.close(reader)
+
+    def test_bad_store_preserves_previous_export(self):
+        self.create_store()
+        (self.data / "shard_001.db").write_bytes(b"broken database")
+        for mode in MODES:
+            for existing in (False, True):
+                with self.subTest(mode=mode[0], existing=existing):
+                    self.output.unlink(missing_ok=True)
+                    if existing:
+                        self.output.write_bytes(PREVIOUS)
+                    result = self.invoke(*mode, self.output, success=False)
+                    self.assertNotIn(b"result(s) from", result.stdout)
+                    self.assertIn(b"ERROR", result.stderr)
+                    if existing:
+                        self.assertEqual(self.output.read_bytes(), PREVIOUS)
+                        self.output.unlink()
+                    else:
+                        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(os.name == "nt", "requires RLIMIT_FSIZE")
+    def test_failed_flush_preserves_previous_export(self):
+        import resource
+        import signal
+
+        def limit_file():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
+
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                self.output.write_bytes(PREVIOUS)
+                result = self.invoke(*mode, self.output, success=False, preexec_fn=limit_file)
+                self.assertIn(b"write", result.stderr)
+                self.assertNotIn(b"result(s) from", result.stdout)
+                self.assertEqual(self.output.read_bytes(), PREVIOUS)
+
+    def test_successful_replacement(self):
+        self.create_store()
+        for mode in MODES:
+            with self.subTest(mode=mode[0]):
+                self.output.write_bytes(PREVIOUS * 1000)
+                self.output.chmod(0o600)
+                self.invoke(*mode, self.output)
+                rows = json.loads(self.output.read_bytes())
+                self.assertEqual([r["service"] for r in rows], ["inventory"])
+                if os.name != "nt":
+                    self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
+
+    def test_search_empty_directory(self):
+        for term in ("", " \t ", '"', "one OR"):
+            with self.subTest(term=term):
+                self.output.write_bytes(PREVIOUS)
+                result = self.invoke("--search", term, "--search-output", self.output, success=False)
+                self.assertIn(b"--help-data", result.stderr)
+                self.assertEqual(self.output.read_bytes(), PREVIOUS)
+        self.invoke(*MODES[1], self.output)
+        self.assertEqual(json.loads(self.output.read_bytes()), [])
+        self.assertEqual(list(self.data.iterdir()), [self.output])
+
+    def test_saved_text(self):
+        service = "inventory\nsecond\trow\x1b[31m"
+        version = "Café\r\nβ\x00end"
+        write_store(self.store, [("192.0.2.9", 100, service, 200)])
+        with closing(sqlite3.connect(self.store)) as db:
+            db.execute("UPDATE hosts SET version = ?", (version,))
+            db.commit()
+        for mode in MODES:
+            with self.subTest(mode=mode[0], output="json"):
+                self.invoke(*mode, self.output)
+                row, = json.loads(self.output.read_bytes())
+                self.assertEqual(row["version"], version)
+                self.assertEqual(row["service"], service)
+            with self.subTest(mode=mode[0], output="text"):
+                self.invoke(*mode[:-3], mode[-1], self.output)
+                lines = self.output.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(lines), 2 if mode[0] == "--search" else 1)
+                self.assertIn("inventory second row [31m", lines[-1])
+                self.assertIn("Café β end", lines[-1])
+
+    def test_conflicting_or_empty_options(self):
+        for options in (
+            ("--search", "inventory", "--nq-count"),
+            ("--net-query", "--topo-export", "other.json"),
+            ("--search", "inventory", "--topo-export", "other.json"),
+            ("--net-query", "--search-limit", "5"),
+            ("--net-query", "--nq-output", ""),
+            ("--search", "inventory", "--search-output", ""),
+            ("--net-query", "--data-dir", ""),
+            ("--search", "inventory", "extra"),
+            ("--net-query", "extra"),
+        ):
+            with self.subTest(options=options):
+                result = self.invoke(*options, success=False)
+                self.assertIn(b"--help-data", result.stderr)
+
+    def test_json_diagnostics(self):
+        for options in (
+            ("--net-query", "--nq-format", "json", "--nq-country", "12"),
+            ("--net-query", "--nq-format", "json", "--nq-ip-range", "invalid"),
+            ("--search", "one OR", "--search-format", "json"),
+        ):
+            with self.subTest(options=options):
+                result = self.invoke(*options, success=False)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"error", result.stderr.lower())
+
+    @unittest.skipUnless(os.name == "nt", "Win32 filename aliases")
+    def test_windows_aliases(self):
+        for name in ("WATCHLIST.DB", "watchlist.db.", "watchlist.db ", "watchlist.db::$DATA"):
+            for mode in MODES:
+                with self.subTest(name=name, mode=mode[0]):
+                    result = self.invoke(*mode, name, success=False)
+                    self.assertIn(b"aliases a store file", result.stderr)
+                    self.assertFalse(self.store.exists())
+
+    def test_data_help(self):
+        self.assertIn(b"--help-data", self.invoke("--help").stdout)
+        result = self.invoke("--help-data")
+        for option in (b"--data-dir", b"--search", b"--net-query", b"--nq-count", b"--search-output"):
+            self.assertIn(option, result.stdout)
+        self.assertFalse(list(self.data.iterdir()))
+
+    def test_data_examples(self):
+        catalog = self.data / "kmap-data"
+        write_store(catalog / "watchlist.db", [("192.0.2.9", 100, "inventory", 200)])
+        examples = (
+            ("--data-dir", "kmap-data", "--search", '"inventory"'),
+            ("--data-dir", "kmap-data", "--net-query", "--nq-count", "--nq-format", "json"),
+        )
+        help_text = self.invoke("--help-data").stdout
+        guide = (ROOT / "docs" / "querying.md").read_bytes()
+        for example in examples:
+            line = ("kmap " + " ".join(example)).encode()
+            self.assertIn(line, help_text)
+            self.assertIn(line, guide)
+        found = self.invoke(*examples[0][:-1], "inventory")
+        self.assertIn(b"1 match(es)", found.stdout)
+        count = self.invoke(*examples[1])
+        self.assertEqual(json.loads(count.stdout), {"count": 1})
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

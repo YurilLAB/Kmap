@@ -1039,7 +1039,11 @@ int64_t NetLastSeen::operator()(const std::string &ip, int port) {
 std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
                                             int limit, std::string *err) {
   std::vector<NetSearchHit> hits;
-  if (!db || !query) return hits;
+  if (err) err->clear();
+  if (!db || !query) {
+    if (err) *err = "missing database or query";
+    return hits;
+  }
   /* Reject an empty query up front (FTS5 MATCH '' is a syntax error). */
   const char *q0 = query; while (*q0 == ' ' || *q0 == '\t') q0++;
   if (!*q0) { if (err) *err = "empty query"; return hits; }
@@ -1061,7 +1065,6 @@ std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
     sqlite3_free(emsg);
     return hits;
   }
-  sqlite3_exec(db, "DELETE FROM temp.kmap_fts;", nullptr, nullptr, nullptr);
   /* Only index rows that carry at least one searchable value.  A bare
      discovery row (port open, never enriched/annotated) has all ten searchable
      columns NULL, so it can never match any MATCH and only bloats the transient
@@ -1076,7 +1079,8 @@ std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
     "COALESCE(country,''), COALESCE(cloud_provider,''), COALESCE(hostname,'') "
     "FROM hosts WHERE COALESCE(service, version, cpe, web_title, web_server, "
     "tls_subject_cn, as_name, country, cloud_provider, hostname) IS NOT NULL;";
-  if (sqlite3_exec(db, fill_sql, nullptr, nullptr, &emsg) != SQLITE_OK) {
+  if (sqlite3_exec(db, "DELETE FROM temp.kmap_fts;", nullptr, nullptr, &emsg) != SQLITE_OK ||
+      sqlite3_exec(db, fill_sql, nullptr, nullptr, &emsg) != SQLITE_OK) {
     if (err) *err = emsg ? emsg : "FTS populate failed";
     sqlite3_free(emsg);
     sqlite3_exec(db, "DROP TABLE IF EXISTS temp.kmap_fts;", nullptr, nullptr, nullptr);
@@ -1096,13 +1100,17 @@ std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
     sqlite3_exec(db, "DROP TABLE IF EXISTS temp.kmap_fts;", nullptr, nullptr, nullptr);
     return hits;
   }
-  sqlite3_bind_text(st, 1, query, -1, SQLITE_TRANSIENT);
-  sqlite3_bind_int(st, 2, limit);
-  auto col = [&](int c) -> std::string {
-    const unsigned char *p = sqlite3_column_text(st, c);
-    return p ? reinterpret_cast<const char *>(p) : "";
-  };
-  int rc;
+  // Stepping after a failed bind would parse a NULL query and obscure
+  // the original error (for example SQLITE_TOOBIG).
+  int rc = sqlite3_bind_text(st, 1, query, -1, SQLITE_TRANSIENT);
+  if (rc == SQLITE_OK) rc = sqlite3_bind_int(st, 2, limit);
+  if (rc != SQLITE_OK) {
+    if (err) *err = sqlite3_errstr(rc);
+    sqlite3_finalize(st);
+    sqlite3_exec(db, "DROP TABLE IF EXISTS temp.kmap_fts;", nullptr, nullptr, nullptr);
+    return hits;
+  }
+  auto col = [&](int c) { return net_db_column_text(st, c); };
   while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
     NetSearchHit h;
     h.ip             = col(0);
@@ -1118,7 +1126,10 @@ std::vector<NetSearchHit> net_db_search_fts(sqlite3 *db, const char *query,
     hits.push_back(std::move(h));
   }
   /* A bad FTS5 MATCH grammar surfaces here as a step error. */
-  if (rc != SQLITE_DONE && err && err->empty()) *err = sqlite3_errmsg(db);
+  if (rc != SQLITE_DONE) {
+    if (err) *err = sqlite3_errmsg(db);
+    hits.clear();
+  }
   sqlite3_finalize(st);
   sqlite3_exec(db, "DROP TABLE IF EXISTS temp.kmap_fts;", nullptr, nullptr, nullptr);
   return hits;

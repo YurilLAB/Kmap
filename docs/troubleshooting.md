@@ -7,6 +7,21 @@ the fix. For the full workflow see
 
 ---
 
+## Reading the progress estimate
+
+The standard progress line describes the **named stage**. Its ETC is the
+estimated local time that stage will finish. The duration in parentheses
+is hours, minutes and seconds remaining. Later stages can take additional
+time. The estimate uses elapsed time and the fraction completed, so it can
+change when the remaining work takes longer or less time per item.
+
+Below 1%, in the first second or after a backward clock jump, the meter
+shows the percentage alone. An unfinished stage with an estimate shows
+at least one second remaining. At completion it shows zero. For example, after 61 seconds at
+50% progress, the estimate is `0:01:01 remaining`. XML reports
+`remaining="61"` and `etc` equals `time` plus 61. Treat missing
+`remaining` and `etc` attributes as an unavailable estimate.
+
 ## The scan runs far slower than my `--rate`
 
 **Cause.** Discovery uses non-blocking `connect()` probes, not raw SYN. On

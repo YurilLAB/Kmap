@@ -46,6 +46,14 @@ sqlite3 *net_db_open(const std::string &path);
 /* Close a shard database. */
 void net_db_close(sqlite3 *db);
 
+/* SQLite text can contain embedded NULs. Fetch the UTF-8 representation
+   before asking for its byte count, then copy it before the next step. */
+inline std::string net_db_column_text(sqlite3_stmt *stmt, int column) {
+  const unsigned char *text = sqlite3_column_text(stmt, column);
+  if (!text) return {};
+  return std::string(reinterpret_cast<const char *>(text), sqlite3_column_bytes(stmt, column));
+}
+
 /* -----------------------------------------------------------------------
  * Host records
  * ----------------------------------------------------------------------- */

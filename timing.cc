@@ -548,18 +548,10 @@ bool ScanProgressMeter::mayBePrinted(const struct timeval *now) {
   return true;
 }
 
-/* Return an estimate of the time remaining if a process was started at begin
-   and is perc_done of the way finished. Returns inf if perc_done == 0.0. */
-static double estimate_time_left(double perc_done,
-                                 const struct timeval *begin,
-                                 const struct timeval *now) {
-  double time_used_s;
-  double time_needed_s;
-
-  time_used_s = difftime(now->tv_sec, begin->tv_sec);
-  time_needed_s = time_used_s / perc_done;
-
-  return time_needed_s - time_used_s;
+/* Keep subsecond precision until we format the estimate. Rounding the
+   elapsed time first magnifies the error early in a stage. */
+static double estimate_time_left(double perc_done, double elapsed) {
+  return elapsed / perc_done - elapsed;
 }
 
 /* Prints an estimate of when this scan will complete.  It only does
@@ -582,12 +574,10 @@ bool ScanProgressMeter::printStatsIfNecessary(double perc_done,
 
   last_print_test = *now;
 
-  if (perc_done <= 0.003)
-    return false; /* Need more info first */
+  if (!(perc_done > 0.003 && perc_done <= 1.0))
+    return false; /* Invalid fraction or too little information. */
 
-  assert(perc_done <= 1.0);
-
-  time_left_s = estimate_time_left(perc_done, &begin, now);
+  time_left_s = estimate_time_left(perc_done, TIMEVAL_FSEC_SUBTRACT(*now, begin));
 
   if (time_left_s < 30)
     return false; /* No point in updating when it is virtually finished. */
@@ -618,66 +608,63 @@ bool ScanProgressMeter::printStatsIfNecessary(double perc_done,
 /* Prints an estimate of when this scan will complete.  */
 bool ScanProgressMeter::printStats(double perc_done,
                                    const struct timeval *now) {
+  // Reject invalid samples (including NaN) before converting to seconds.
+  if (!(perc_done >= 0.0 && perc_done <= 1.0))
+    return false;
   struct timeval tvtmp;
-  double time_left_s;
-  time_t timet;
-  struct tm ltime;
-  int err;
-
   if (!now) {
     gettimeofday(&tvtmp, NULL);
-    now = (const struct timeval *) &tvtmp;
+    now = &tvtmp;
   }
-
+  const bool clock_reversed = TIMEVAL_AFTER(last_print, *now);
   last_print = *now;
 
-  // If we're less than 1% done we probably don't have enough
-  // data for decent timing estimates. Also with perc_done == 0
-  // these elements will be nonsensical.
-  if (perc_done < 0.01) {
-    log_write(LOG_STDOUT, "%s Timing: About %.2f%% done\n",
-        scantypestr, perc_done * 100);
-    xml_open_start_tag("taskprogress");
-    xml_attribute("task", "%s", scantypestr);
-    xml_attribute("time", "%lu", (unsigned long) now->tv_sec);
-    xml_attribute("percent", "%.2f", perc_done * 100);
-    xml_close_empty_tag();
-    xml_newline();
-    log_flush(LOG_STDOUT|LOG_XML);
-    return true;
+  // Round once for the text, XML and completion timestamp. An unfinished
+  // stage must not display 100.00% or zero seconds remaining.
+  double percent = perc_done * 100;
+  if (perc_done < 1.0 && percent > 99.99)
+    percent = 99.99;
+  using Seconds = decltype(now->tv_sec);
+  const Seconds max_seconds = (std::numeric_limits<Seconds>::max)();
+  Seconds remaining = 0;
+  bool have_estimate = perc_done == 1.0;
+  const double elapsed = TIMEVAL_AFTER(*now, begin) ? TIMEVAL_FSEC_SUBTRACT(*now, begin) : 0.0;
+  if (perc_done >= 0.01 && perc_done < 1.0 && elapsed >= 1.0 && !clock_reversed) {
+    const double rounded = floor(estimate_time_left(perc_done, elapsed) + 0.5);
+    if (rounded >= 0 && rounded < static_cast<double>(max_seconds)) {
+      remaining = rounded < 1 ? 1 : static_cast<Seconds>(rounded);
+      have_estimate = now->tv_sec <= max_seconds - remaining;
+    }
   }
 
-  /* Add 0.5 to get the effect of rounding in integer calculations. */
-  time_left_s = estimate_time_left(perc_done, &begin, now) + 0.5;
+  if (have_estimate) {
+    last_est = *now;
+    last_est.tv_sec += remaining;
+    const time_t timet = last_est.tv_sec;
+    struct tm ltime;
+    char completion[16] = "Unknown";
+    int err = n_localtime(&timet, &ltime);
+    if (!err)
+      Snprintf(completion, sizeof(completion), "%02d:%02d", ltime.tm_hour, ltime.tm_min);
+    else
+      log_write(LOG_STDERR, "Timing error: n_localtime(%f): %s\n", (double) timet, strerror(err));
 
-  last_est = *now;
-  last_est.tv_sec += (time_t)time_left_s;
-
-  /* Get the estimated time of day at completion */
-  timet = last_est.tv_sec;
-  err = n_localtime(&timet, &ltime);
-
-  if (!err) {
-    log_write(LOG_STDOUT, "%s Timing: About %.2f%% done; ETC: %02d:%02d (%.f:%02.f:%02.f remaining)\n",
-        scantypestr, perc_done * 100, ltime.tm_hour, ltime.tm_min,
-        floor(time_left_s / 60.0 / 60.0),
-        floor(fmod(time_left_s / 60.0, 60.0)),
-        floor(fmod(time_left_s, 60.0)));
+    log_write(LOG_STDOUT, "%s Timing: About %.2f%% done; ETC: %s (%llu:%02d:%02d remaining)\n",
+        scantypestr, percent, completion, (unsigned long long) (remaining / 3600),
+        (int) (remaining / 60 % 60), (int) (remaining % 60));
+  } else {
+    last_est = {};
+    log_write(LOG_STDOUT, "%s Timing: About %.2f%% done\n", scantypestr, percent);
   }
-  else {
-    log_write(LOG_STDERR, "Timing error: n_localtime(%f): %s\n", (double) timet, strerror(err));
-    log_write(LOG_STDOUT, "%s Timing: About %.2f%% done; ETC: Unknown (%.f:%02.f:%02.f remaining)\n",
-        scantypestr, perc_done * 100,
-        floor(time_left_s / 60.0 / 60.0),
-        floor(fmod(time_left_s / 60.0, 60.0)),
-        floor(fmod(time_left_s, 60.0)));
-  }
+
   xml_open_start_tag("taskprogress");
   xml_attribute("task", "%s", scantypestr);
-  xml_attribute("time", "%lu", (unsigned long) now->tv_sec);
-  xml_attribute("percent", "%.2f", perc_done * 100);
-  xml_attribute("remaining", "%.f", time_left_s);
-  xml_attribute("etc", "%lu", (unsigned long) last_est.tv_sec);
+  xml_attribute("time", "%llu", (unsigned long long) now->tv_sec);
+  xml_attribute("percent", "%.2f", percent);
+  if (have_estimate) {
+    xml_attribute("remaining", "%llu", (unsigned long long) remaining);
+    xml_attribute("etc", "%llu", (unsigned long long) last_est.tv_sec);
+  }
   xml_close_empty_tag();
   xml_newline();
   log_flush(LOG_STDOUT|LOG_XML);

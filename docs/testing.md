@@ -19,6 +19,8 @@ python3 tests/cli_info_output.py ./kmap
 python3 tests/output_table_errors.py
 python3 tests/runtime_smoke.py ./kmap --artifacts test-results/runtime
 python3 tests/http_metadata_smoke.py ./kmap --artifacts test-results/http-metadata
+python3 tests/catalog_files.py ./kmap -v
+python3 tests/export_paths.py ./kmap --artifacts test-results/export-paths
 python3 tests/query_smoke.py ./kmap --artifacts test-results/query
 python3 tests/query_filters.py ./kmap --artifacts test-results/query-filters
 ```
@@ -77,7 +79,12 @@ padding at buffer boundaries and repeated rendering. After building it, run
 `python3 tests/output_table_errors.py` to verify invalid dimensions and the
 4095-byte formatted cell limit in separate processes.
 
-The Linux help and version checks use GNU `stdbuf` and `/dev/full` to verify
+`tests/progress_output_test` supplies fixed timestamps to the ordinary
+stage meter. It checks terminal durations against both XML timestamps and
+the XML remaining seconds. It also covers invalid samples, early progress,
+clock rollback, rounding and completion without sending traffic.
+
+The Linux help, saved-data help and version checks use GNU `stdbuf` and `/dev/full` to verify
 that both immediate and buffered write failures produce a diagnostic and a
 nonzero exit status. They also compare the short and long option aliases.
 
@@ -130,6 +137,15 @@ checks that web recon ignores them for server, security, cookie and redirect
 metadata while retaining real headers and the page title.
 
 ## Query accuracy and local performance
+
+`catalog_files.py` runs the built CLI against disposable SQLite files on
+Linux, macOS and Windows. It checks the help examples, command errors,
+empty catalogs, text and JSON handling, watchlist aliases and failed exports.
+POSIX cases cover named pipes, symbolic links, hard links, file modes and
+a forced short write. `export_paths.py` checks the other reserved database paths.
+`tests/net_db_failure_test` forces an error during the final replacement.
+`tests/net_db_bind_test` checks that a successful retry clears an earlier
+search error. Both C++ tests also run under the storage sanitizer harnesses.
 
 `query_filters.py` validates stored CVE identifiers, structured numeric metadata,
 JSON formatting variants, malformed input and argument bounds against the actual

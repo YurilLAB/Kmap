@@ -20,16 +20,18 @@ def main():
         return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=stdout,
                               stderr=subprocess.PIPE, timeout=10)
 
-    for name, short, marker in (("help", "-h", b"Usage: kmap "),
-                                ("version", "-V", b"Kmap version ")):
-        options = [short, "--" + name]
-        expected = run(short)
+    for name, options, marker in (
+        ("help", ("-h", "--help"), b"Usage: kmap "),
+        ("help", ("--help-data",), b"Kmap saved data"),
+        ("version", ("-V", "--version"), b"Kmap version "),
+    ):
+        expected = run(options[0])
         if expected.returncode or marker not in expected.stdout or expected.stderr:
-            raise RuntimeError(f"{short} failed: {expected.returncode} {expected.stderr!r}")
+            raise RuntimeError(f"{options[0]} failed: {expected.returncode} {expected.stderr!r}")
         for option in options:
             normal = run(option)
             if normal.returncode or normal.stdout != expected.stdout or normal.stderr:
-                raise RuntimeError(f"{option} differs from {short}")
+                raise RuntimeError(f"{option} differs from {options[0]}")
             # A short buffered write can fail only at fflush. With buffering
             # off, writes fail earlier and fflush itself can report success.
             for unbuffered in (False, True):

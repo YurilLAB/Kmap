@@ -2241,15 +2241,13 @@ int run_net_cluster_cli() {
               return a.ip < b.ip;
             });
 
-  FILE *fp_out = stdout;
-  if (o.nc_output && o.nc_output[0]) {
-    std::string output_error;
-    fp_out = open_store_output(o.nc_output, data_dir, output_error);
-    if (!fp_out) {
-      fprintf(stderr, "net-cluster: cannot open output %s: %s\n",
-              o.nc_output, output_error.c_str());
-      return 1;
-    }
+  StoreOutput output;
+  std::string output_error;
+  FILE *fp_out = output.open_file(o.nc_output, data_dir, output_error);
+  if (!fp_out) {
+    fprintf(stderr, "net-cluster: cannot open output %s: %s\n",
+            o.nc_output, output_error.c_str());
+    return 1;
   }
 
   // Shared serializer repairs malformed UTF-8 and escapes JSON controls.
@@ -2324,11 +2322,11 @@ int run_net_cluster_cli() {
     }
   }
 
-  bool failed = ferror(fp_out) != 0;
-  if (fp_out != stdout) failed = fclose(fp_out) != 0 || failed;
-  else failed = fflush(fp_out) != 0 || ferror(fp_out) != 0 || failed;
-  if (failed) fprintf(stderr, "net-cluster: output write failed\n");
-  return failed ? 1 : 0;
+  if (!output.commit(output_error)) {
+    fprintf(stderr, "net-cluster: output write failed: %s\n", output_error.c_str());
+    return 1;
+  }
+  return 0;
 }
 
 /* -----------------------------------------------------------------------
@@ -2381,26 +2379,25 @@ int run_entity_graph_cli() {
     return 1;
   }
 
-  FILE *out = stdout;
-  if (o.eg_output && o.eg_output[0]) {
-    std::string output_error;
-    out = open_store_output(o.eg_output, data_dir, output_error);
-    if (!out) {
-      fprintf(stderr, "entity-graph: cannot open output %s: %s\n",
-              o.eg_output, output_error.c_str());
-      return 1;
-    }
+  StoreOutput output;
+  std::string output_error;
+  FILE *out = output.open_file(o.eg_output, data_dir, output_error);
+  if (!out) {
+    fprintf(stderr, "entity-graph: cannot open output %s: %s\n",
+            o.eg_output, output_error.c_str());
+    return 1;
   }
+
   std::string seed_ip = u32_to_ip(ip_to_u32(o.eg_seed));
   if (limit_reached)
     fprintf(stderr, "entity-graph: 500-IP cohort limit reached; graph may be incomplete\n");
   entity_graph_emit(out, o.eg_format ? o.eg_format : "text",
                     seed_ip, depth, cohort, nodes, edges, limit_reached);
-  bool failed = ferror(out) != 0;
-  if (out != stdout) failed = fclose(out) != 0 || failed;
-  else failed = fflush(out) != 0 || ferror(out) != 0 || failed;
-  if (failed) fprintf(stderr, "entity-graph: output write failed\n");
-  return failed ? 1 : 0;
+  if (!output.commit(output_error)) {
+    fprintf(stderr, "entity-graph: output write failed: %s\n", output_error.c_str());
+    return 1;
+  }
+  return 0;
 }
 
 /* -----------------------------------------------------------------------
@@ -2414,8 +2411,8 @@ int run_entity_graph_cli() {
  * which the structured --net-query LIKE filters cannot express.
  * ----------------------------------------------------------------------- */
 int run_search_cli() {
-  if (!o.search_query || !o.search_query[0]) {
-    fprintf(stderr, "search: --search requires a query string\n");
+  if (!o.search_query || !o.search_query[strspn(o.search_query, " \t\n\r\f\v")]) {
+    fprintf(stderr, "search: --search requires a nonempty query. See --help-data.\n");
     return 1;
   }
   const char *data_dir = o.net_data_dir ? o.net_data_dir : "kmap-data";
@@ -2442,6 +2439,15 @@ int run_search_cli() {
     return 1;
   }
 
+  StoreOutput output;
+  std::string output_error;
+  FILE *out = output.open_file(o.search_output, data_dir, output_error);
+  if (!out) {
+    fprintf(stderr, "search: cannot open output %s: %s\n",
+            o.search_output, output_error.c_str());
+    return 1;
+  }
+
   std::vector<NetSearchHit> all;
   std::string err;
   bool failed = false;
@@ -2460,7 +2466,9 @@ int run_search_cli() {
     if (!db) failed = true;
     return db;
   };
+  bool searched = false;
   auto search_store = [&](sqlite3 *db, int max_hits) {
+    searched = true;
     std::string e2;
     std::vector<NetSearchHit> hits = net_db_search_fts(db, o.search_query, max_hits, &e2);
     if (!e2.empty() && err.empty()) err = e2;
@@ -2500,11 +2508,22 @@ int run_search_cli() {
     if (watchlist_seen.failed()) failed = true;
   }
   if (watchlist_db) net_db_close(watchlist_db);
+  // FTS5 checks syntax when the statement executes. With no database files,
+  // run the same parser in memory before publishing an empty result.
+  if (!searched && !failed) {
+    sqlite3 *empty = net_db_open(":memory:");
+    if (empty) {
+      search_store(empty, 1);
+      net_db_close(empty);
+    } else {
+      failed = true;
+    }
+  }
   /* A failed shard must not look like a complete successful search, even
      when another shard supplied matches. Do not replace an export with
      partial results after a storage or query error. */
   if (failed || !err.empty()) {
-    if (!err.empty()) fprintf(stderr, "search: query error: %s\n", err.c_str());
+    if (!err.empty()) fprintf(stderr, "search: query error: %s. See --help-data.\n", err.c_str());
     if (failed) fprintf(stderr, "search: ERROR: could not read all shards\n");
     return 1;
   }
@@ -2512,12 +2531,6 @@ int run_search_cli() {
             [](const NetSearchHit &a, const NetSearchHit &b) { return a.rank < b.rank; });
   if (static_cast<int>(all.size()) > limit) all.resize(limit);
 
-  FILE *out = stdout;
-  if (o.search_output && o.search_output[0]) {
-    std::string output_error;
-    out = open_store_output(o.search_output, data_dir, output_error);
-    if (!out) { fprintf(stderr, "search: cannot open output %s: %s\n", o.search_output, output_error.c_str()); return 1; }
-  }
   auto jesc = [](const std::string &s) {
     return kmap_json_escape(s);
   };
@@ -2537,26 +2550,20 @@ int run_search_cli() {
     }
     fprintf(out, "]\n");
   } else {
-    fprintf(out, "# search '%s': %zu match(es)\n", o.search_query, all.size());
+    fprintf(out, "# search '%s': %zu match(es)\n", kmap_single_line_text(o.search_query).c_str(), all.size());
     for (const NetSearchHit &h : all) {
-      fprintf(out, "%-15s %-6d %-10s %-22s", h.ip.c_str(), h.port,
-              h.service.empty() ? "-" : h.service.c_str(),
-              h.version.empty() ? "-" : h.version.c_str());
-      if (!h.country.empty())        fprintf(out, " %s", h.country.c_str());
-      if (!h.as_name.empty())        fprintf(out, " [%s]", h.as_name.c_str());
-      if (!h.cloud_provider.empty()) fprintf(out, " {%s}", h.cloud_provider.c_str());
+      fprintf(out, "%-15s %-6d %-10s %-22s", kmap_single_line_text(h.ip).c_str(), h.port,
+              h.service.empty() ? "-" : kmap_single_line_text(h.service).c_str(),
+              h.version.empty() ? "-" : kmap_single_line_text(h.version).c_str());
+      if (!h.country.empty())        fprintf(out, " %s", kmap_single_line_text(h.country).c_str());
+      if (!h.as_name.empty())        fprintf(out, " [%s]", kmap_single_line_text(h.as_name).c_str());
+      if (!h.cloud_provider.empty()) fprintf(out, " {%s}", kmap_single_line_text(h.cloud_provider).c_str());
       if (!h.web_title.empty())      fprintf(out, " \"%s\"", kmap_single_line_text(h.web_title).c_str());
       fprintf(out, "\n");
     }
   }
-  bool output_ok = ferror(out) == 0;
-  if (out != stdout) {
-    if (fclose(out) != 0) output_ok = false;
-  } else if (fflush(out) != 0) {
-    output_ok = false;
-  }
-  if (!output_ok) {
-    fprintf(stderr, "search: ERROR: output write failed\n");
+  if (!output.commit(output_error)) {
+    fprintf(stderr, "search: output write failed: %s\n", output_error.c_str());
     return 1;
   }
   return 0;
@@ -2711,7 +2718,8 @@ int run_topo_export_cli() {
   }
 
   std::string output_error;
-  FILE *fp = open_store_output(o.topo_export_file, data_dir, output_error);
+  StoreOutput output;
+  FILE *fp = output.open_file(o.topo_export_file, data_dir, output_error);
   if (!fp) {
     fprintf(stderr, "topo-export: cannot open output %s: %s\n",
             o.topo_export_file, output_error.c_str());
@@ -2780,10 +2788,9 @@ int run_topo_export_cli() {
     fprintf(fp, "\n  ]\n}\n");
   }
 
-  bool written = ferror(fp) == 0;
-  if (fclose(fp) != 0) written = false;
-  if (!written) {
-    fprintf(stderr, "topo-export: cannot write %s\n", o.topo_export_file);
+  if (!output.commit(output_error)) {
+    fprintf(stderr, "topo-export: cannot write %s: %s\n",
+            o.topo_export_file, output_error.c_str());
     return 1;
   }
   fprintf(stderr,

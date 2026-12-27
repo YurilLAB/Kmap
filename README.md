@@ -113,6 +113,11 @@ for reports. Use `--data-dir` and `--findings-dir` to choose separate locations.
 `--discover-only`, `--enrich-only` and `--report-only` split the pipeline into
 phases. See `kmap --help` for options and the guides below for complete workflows.
 
+For existing data, run `kmap --help-data` to see saved-data examples.
+The [query guide](docs/querying.md#choose-a-saved-data-command) covers
+export safety and error handling. The [progress guide](docs/troubleshooting.md#reading-the-progress-estimate)
+explains the stage estimate and its XML fields.
+
 Refresh vulnerability data with [update_cves.py](scripts/update_cves.py) and
 [update_epss_kev.py](scripts/update_epss_kev.py), or import local records with
 `--import-cves`. Refresh scripts require Python and network access.

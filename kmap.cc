@@ -530,6 +530,32 @@ static int info_output_status(FILE *stream, const char *name) {
   return EXIT_SUCCESS;
 }
 
+static void print_data_help() {
+  fputs(
+    "Kmap saved data\n"
+    "Choose one command to work with an existing local catalog.\n"
+    "  --data-dir DIR       Catalog directory (default: kmap-data)\n"
+    "  --datadir DIR        Kmap program resources, separate from saved data\n"
+    "\n"
+    "Search saved text\n"
+    "  kmap --data-dir kmap-data --search \"inventory\"\n"
+    "  --search QUERY       One FTS5 expression. Quote it in the shell if it contains spaces.\n"
+    "  --search-limit N     Maximum rows (default: 100, range: 1 to 1000000)\n"
+    "  --search-format FMT  text (default) or json\n"
+    "  --search-output FILE Save the result instead of printing it\n"
+    "\n"
+    "List or count records\n"
+    "  kmap --data-dir kmap-data --net-query --nq-count --nq-format json\n"
+    "  --net-query          List saved records. See --help for filters.\n"
+    "  --nq-count           Return the count only\n"
+    "  --nq-format FMT      text (default) or json\n"
+    "  --nq-output FILE     Save the result instead of printing it\n"
+    "\n"
+    "Use a separate filename for exports. A successful export replaces the file.\n"
+    "Check the exit status before using the result. No matches is a successful result.\n",
+    stdout);
+}
+
 static void printusage() {
 
   printf("%s %s ( %s )\n"
@@ -677,7 +703,8 @@ static void printusage() {
          "  --eg-depth <n>: entity-graph cohort-expansion depth: 0=seed only, 1=+cohort (default: 1, range: 0-3)\n"
          "  --eg-format <fmt>: entity-graph format: text, dot, json (default: text)\n"
          "  --eg-output <file>: Write entity-graph to file (default: stdout)\n"
-         "  --search <query>: FTS5 full-text/faceted search over the catalog (e.g. 'service:nginx country:US')\n"
+         "  --help-data: Show saved-data commands, examples and export behavior\n"
+         "  --search <query>: Search saved text using one FTS5 expression\n"
          "  --search-format <fmt>: search output format: text, json (default: text)\n"
          "  --search-limit <n>: Max search results (default: 100)\n"
          "  --search-output <file>: Write search results to file (default: stdout)\n"
@@ -942,6 +969,7 @@ static struct option long_options[] = {
     {"versiondb", required_argument, 0, 0},
     {"debug", optional_argument, 0, 'd'},
     {"help", no_argument, 0, 'h'},
+    {"help-data", no_argument, 0, 0},
     {"iflist", no_argument, 0, 0},
     {"release-memory", no_argument, 0, 0},
     {"nogcc", no_argument, 0, 0},
@@ -1182,6 +1210,10 @@ void parse_options(int argc, char **argv) {
   while ((arg = getopt_long_only(argc, argv, kmap_short_options, long_options, &option_index)) != EOF) {
     switch (arg) {
     case 0:
+      if (strcmp(long_options[option_index].name, "help-data") == 0) {
+        print_data_help();
+        exit(info_output_status(stdout, "help"));
+      }
 #ifndef NOLUA
       if (strcmp(long_options[option_index].name, "script") == 0) {
         o.script = true;
@@ -2471,6 +2503,19 @@ int kmap_main(int argc, char *argv[]) {
 #endif
 
   parse_options(argc, argv);
+
+  if (o.do_search || o.net_query) {
+    if (o.do_search && o.net_query)
+      fatal("Use --search with --search-* options or --net-query with --nq-* options, separately. See --help-data.");
+    if (o.net_scan || o.import_cves_file || o.net_cluster || o.entity_graph || o.topo_export)
+      fatal("Run saved-data queries separately from other commands. See --help-data.");
+    if (optind < argc)
+      fatal("Unexpected argument. Quote multiword searches as one argument. See --help-data.");
+    if ((o.search_output && !*o.search_output) || (o.nq_output && !*o.nq_output))
+      fatal("An export requires a filename. Omit the output option to use stdout. See --help-data.");
+    if (o.net_data_dir && !*o.net_data_dir)
+      fatal("--data-dir requires a directory. See --help-data.");
+  }
 
   if (o.debugging)
     nbase_set_log(fatal, error);

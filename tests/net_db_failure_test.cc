@@ -1,5 +1,6 @@
 /* Real SQLite failure/recovery fixtures. No sockets or scanner execution. */
 #include "net_db.h"
+#include "store_output.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -190,8 +191,42 @@ static void interrupted_transaction() {
   close_db(db);
 }
 
+static void export_failures(Fixture &fixture) {
+  const std::string root = fixture.dir.string();
+  const std::string target = fixture.path("report.txt");
+  std::string error;
+  {
+    StoreOutput output;
+    FILE *fp = output.open_file(target.c_str(), root.c_str(), error);
+    CHECK(fp != nullptr);
+    if (fp) {
+      CHECK(std::fputs("incomplete", fp) >= 0);
+      CHECK(std::fflush(fp) == 0);
+      CHECK(!std::filesystem::exists(target));
+      // Simulate a read error by returning without committing the report.
+    }
+  }
+  CHECK(!std::filesystem::exists(target));
+  {
+    StoreOutput output;
+    FILE *fp = output.open_file(target.c_str(), root.c_str(), error);
+    CHECK(fp != nullptr);
+    if (fp) {
+      CHECK(std::fputs("complete", fp) >= 0);
+      // A conflicting directory appears after the temporary file was opened.
+      CHECK(std::filesystem::create_directory(target));
+      CHECK(!output.commit(error));
+      CHECK(!error.empty());
+      CHECK(std::filesystem::is_directory(target));
+      CHECK(std::filesystem::remove(target));
+    }
+  }
+  CHECK(std::filesystem::is_empty(fixture.dir));
+}
+
 int main() {
   Fixture fixture;
+  export_failures(fixture);
   constraint_failure(false); constraint_failure(true);
   full_failure(fixture); readonly_and_lock(fixture); locked_counts(fixture);
   interrupted_transaction();

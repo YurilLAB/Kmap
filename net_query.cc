@@ -488,7 +488,7 @@ static std::string format_result(const std::string &ip, int port,
   std::ostringstream oss;
 
   /* IP:port/proto */
-  oss << ip << ":" << port << "/" << proto;
+  oss << kmap_single_line_text(ip) << ":" << port << "/" << kmap_single_line_text(proto);
 
   /* Pad to at least 24 chars for alignment */
   std::string addr = oss.str();
@@ -501,17 +501,17 @@ static std::string format_result(const std::string &ip, int port,
 
   /* Service */
   if (!service.empty())
-    oss << service;
+    oss << kmap_single_line_text(service);
   else
     oss << "unknown";
 
   /* Version */
   if (!version.empty())
-    oss << "  " << version;
+    oss << "  " << kmap_single_line_text(version);
 
   /* First CVE summary */
   if (!cves.first_summary.empty())
-    oss << "  " << cves.first_summary;
+    oss << "  " << kmap_single_line_text(cves.first_summary);
 
   /* Tags, bracketed: [self-signed, cloud, kev] */
   if (!tags.empty()) {
@@ -574,7 +574,7 @@ int run_net_query(const char *data_dir,
 
   /* Validate port range if specified */
   if (port != -1 && (port < 1 || port > 65535)) {
-    log_write(LOG_STDOUT,
+    log_write(LOG_STDERR,
       "net-query: ERROR: --nq-port %d is out of range (must be 1-65535)\n",
       port);
     return 1;
@@ -586,7 +586,7 @@ int run_net_query(const char *data_dir,
     if (strcmp(format, "json") == 0) {
       emit_json = true;
     } else if (strcmp(format, "text") != 0) {
-      log_write(LOG_STDOUT,
+      log_write(LOG_STDERR,
         "net-query: ERROR: --nq-format must be one of: text, json\n");
       return 1;
     }
@@ -598,7 +598,7 @@ int run_net_query(const char *data_dir,
       return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     };
     if (strlen(country) != 2 || !ascii_letter(country[0]) || !ascii_letter(country[1])) {
-      log_write(LOG_STDOUT,
+      log_write(LOG_STDERR,
         "net-query: ERROR: --nq-country must be a 2-letter ISO code "
         "(e.g. US, GB, JP)\n");
       return 1;
@@ -620,7 +620,7 @@ int run_net_query(const char *data_dir,
   if (ip_range && ip_range[0]) {
     cidr = parse_cidr(ip_range);
     if (!cidr.valid) {
-      log_write(LOG_STDOUT,
+      log_write(LOG_STDERR,
         "net-query: ERROR: invalid IP range '%s' "
         "(expected CIDR like 93.184.0.0/16)\n", ip_range);
       return 1;
@@ -644,17 +644,16 @@ int run_net_query(const char *data_dir,
 
   /* Open output file if specified */
   FILE *out_fp = nullptr;
-  bool own_fp = false;
+  StoreOutput output;
+  std::string output_error;
   if (output_file && output_file[0]) {
-    std::string output_error;
-    out_fp = open_store_output(output_file, data_dir, output_error);
+    out_fp = output.open_file(output_file, data_dir, output_error);
     if (!out_fp) {
       log_write(LOG_STDERR,
         "net-query: ERROR: cannot open output file '%s': %s\n",
         output_file, output_error.c_str());
       return 1;
     }
-    own_fp = true;
   }
 
   /* Build the SQL query. We always SELECT the enrichment columns so that
@@ -690,12 +689,6 @@ int run_net_query(const char *data_dir,
       log_write(LOG_PLAIN, "%s", s);
   };
 
-  /* When the JSON document is on stdout (json format, no --nq-output), every
-     diagnostic must avoid stdout or it corrupts the document.  Route warnings
-     and the summary to stderr in that case; otherwise stdout is fine. */
-  const bool json_on_stdout = emit_json && !out_fp;
-  const int diag_dest = json_on_stdout ? LOG_STDERR : LOG_STDOUT;
-
   if (emit_json && !count_only) emit_raw("[");
   bool json_first = true;
 
@@ -704,7 +697,7 @@ int run_net_query(const char *data_dir,
     FILE *test = fopen(db_path.c_str(), "r");
     if (!test) {
       if (errno != ENOENT) {
-        log_write(diag_dest, "net-query: ERROR: cannot read %s: %s\n",
+        log_write(LOG_STDERR, "net-query: ERROR: cannot read %s: %s\n",
                   db_path.c_str(), strerror(errno));
         failed = true;
       }
@@ -714,7 +707,7 @@ int run_net_query(const char *data_dir,
 
     sqlite3 *db = net_db_open(db_path);
     if (!db) {
-      log_write(diag_dest,
+      log_write(LOG_STDERR,
         "net-query: WARNING: cannot open %s -- skipping.\n",
         db_path.c_str());
       failed = true;
@@ -736,7 +729,7 @@ int run_net_query(const char *data_dir,
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr)
         != SQLITE_OK) {
-      log_write(diag_dest,
+      log_write(LOG_STDERR,
         "net-query: WARNING: query failed on %s: %s\n",
         db_path.c_str(), sqlite3_errmsg(db));
       failed = true;
@@ -747,10 +740,7 @@ int run_net_query(const char *data_dir,
 
     int step_result;
     while ((step_result = sqlite3_step(stmt)) == SQLITE_ROW) {
-      auto col_str = [&](int c) -> std::string {
-        const unsigned char *p = sqlite3_column_text(stmt, c);
-        return p ? reinterpret_cast<const char *>(p) : "";
-      };
+      auto col_str = [&](int c) { return net_db_column_text(stmt, c); };
 
       std::string row_ip      = col_str(0);
       int         row_port    = sqlite3_column_int(stmt, 1);
@@ -840,7 +830,7 @@ int run_net_query(const char *data_dir,
     }
 
     if (step_result != SQLITE_DONE) {
-      log_write(diag_dest, "net-query: ERROR: reading %s failed: %s\n",
+      log_write(LOG_STDERR, "net-query: ERROR: reading %s failed: %s\n",
                 db_path.c_str(), sqlite3_errmsg(db));
       failed = true;
     }
@@ -924,27 +914,28 @@ int run_net_query(const char *data_dir,
     emit_raw("No matching results found.\n");
   }
 
-  /* Human-readable summary. When the JSON document itself is going to stdout
-     (--nq-format json with no --nq-output), this diagnostic line MUST go to
-     stderr or it is appended after the closing ']' and corrupts the document
-     for any consumer that pipes it into a JSON parser. LOG_STDOUT is stdout
-     (not stderr, despite a prior comment here that claimed otherwise), so the
-     stdout-JSON case is routed to LOG_STDERR. In every other case -- text
-     output, or JSON written to a file via out_fp -- stdout is not carrying the
-     data and the summary belongs there as before. */
-  log_write(diag_dest,
+  if (failed) {
+    if (out_fp && ferror(out_fp))
+      log_write(LOG_STDERR, "net-query: ERROR: write failed for '%s'\n", output_file);
+    else
+      log_write(LOG_STDERR, "net-query: ERROR: results may be incomplete\n");
+    return 1;
+  }
+  if (out_fp && !output.commit(output_error)) {
+    log_write(LOG_STDERR, "net-query: ERROR: cannot write or replace '%s': %s\n",
+              output_file, output_error.c_str());
+    return 1;
+  }
+  // Only announce a count after a successful read and file publication.
+  // Keep stdout JSON free of diagnostics.
+  log_write(emit_json && !out_fp ? LOG_STDERR : LOG_STDOUT,
     "net-query: %s result(s) from %d shard(s)%s\n",
     format_count(total_count).c_str(), shards_searched,
     watchlist_searched ? " and the watchlist" : "");
 
-  if (own_fp && out_fp && fclose(out_fp) != 0) {
-    log_write(diag_dest, "net-query: ERROR: output file could not be flushed\n");
-    failed = true;
-  }
   if (!out_fp && (fflush(stdout) != 0 || ferror(stdout))) {
     log_write(LOG_STDERR, "net-query: ERROR: stdout write failed\n");
-    failed = true;
+    return 1;
   }
-  if (failed) log_write(diag_dest, "net-query: ERROR: results may be incomplete\n");
-  return failed ? 1 : 0;
+  return 0;
 }

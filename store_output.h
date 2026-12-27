@@ -5,8 +5,10 @@
 #include "net_db.h"
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 #include <fcntl.h>
 #include <sys/stat.h>
 #ifdef WIN32
@@ -18,16 +20,66 @@
 #include <unistd.h>
 #endif
 
-/* Compare the already-open output descriptor with every store file before
-   truncating it. File identity also catches relative paths, links and Windows
-   case aliases. Checking the descriptor avoids reopening a different output
-   after the check. Concurrent replacement of store paths is not a supported
-   export operation; callers must not move the store while exporting it. */
-inline FILE *open_store_output(const char *path, const char *data_dir,
-                               std::string &error) {
+// One output per instance. Write regular files beside their destination and
+// publish only after successful input, output and close. Pipes and devices
+// retain stream semantics. Callers must keep store paths stable during export.
+class StoreOutput {
+ public:
+  StoreOutput() = default;
+  StoreOutput(const StoreOutput &) = delete;
+  StoreOutput &operator=(const StoreOutput &) = delete;
+  ~StoreOutput() {
+    if (fp_ && fp_ != stdout) std::fclose(fp_);
+    if (!temporary_.empty()) std::remove(temporary_.c_str());
+  }
+
+  FILE *open_file(const char *path, const char *data_dir, std::string &error);
+  bool commit(std::string &error) {
+    error.clear();
+    if (!fp_) { error = "output is not open"; return false; }
+    if (std::ferror(fp_)) error = "stream write failed";
+    if (std::fflush(fp_) != 0) error = std::strerror(errno);
+#ifndef WIN32
+    // Keep the temporary file private until all writes have succeeded.
+    if (error.empty() && keep_mode_ && fchmod(fileno(fp_), mode_) != 0)
+      error = std::strerror(errno);
+#endif
+    if (fp_ != stdout && std::fclose(fp_) != 0) error = std::strerror(errno);
+    fp_ = nullptr;
+    if (!error.empty()) return false;
+    if (temporary_.empty()) return true; // stdout, a pipe or a device
+#ifdef WIN32
+    if (!MoveFileExA(temporary_.c_str(), target_.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      error = std::error_code(GetLastError(), std::system_category()).message();
+      return false;
+    }
+#else
+    if (std::rename(temporary_.c_str(), target_.c_str()) != 0) {
+      error = std::strerror(errno);
+      return false;
+    }
+#endif
+    temporary_.clear();
+    return true;
+  }
+
+ private:
+  FILE *fp_ = nullptr;
+#ifndef WIN32
+  bool keep_mode_ = false;
+  mode_t mode_ = 0;
+#endif
+  std::string temporary_;
+  std::string target_;
+};
+
+inline FILE *StoreOutput::open_file(const char *path, const char *data_dir,
+                                    std::string &error) {
   error.clear();
-  if (!path || !data_dir) { error = "invalid output path"; return nullptr; }
-  // Reject reserved names before O_CREAT so refusal leaves no empty sidecar.
+  if (!path) return fp_ = stdout;
+  if (!*path || !data_dir) { error = "invalid output path"; return nullptr; }
+  // Reserve database names and SQLite sidecars even when absent.
   std::error_code path_error;
   auto absolute = std::filesystem::absolute(path, path_error);
   if (path_error) { error = path_error.message(); return nullptr; }
@@ -50,28 +102,50 @@ inline FILE *open_store_output(const char *path, const char *data_dir,
   }
   destination.replace_filename(name);
 #endif
-  for (int shard = 0; shard <= NET_SHARD_COUNT; ++shard) {
-    char filename[32];
-    if (shard < NET_SHARD_COUNT) std::snprintf(filename, sizeof(filename), "shard_%03d.db", shard);
-    else std::snprintf(filename, sizeof(filename), "topo.db");
-    for (const char *suffix : {"", "-wal", "-shm", "-journal"}) {
-      const auto reserved = directory / (std::string(filename) + suffix);
+  std::vector<std::string> inputs;
+  auto protect = [&](const std::string &base) {
+    for (const char *suffix : {"", "-wal", "-shm", "-journal"})
+      inputs.push_back(base + suffix);
+  };
+  protect(net_watchlist_path(data_dir));
+  protect(std::string(data_dir) + "/topo.db");
+  for (int shard = 0; shard < NET_SHARD_COUNT; ++shard)
+    protect(net_shard_path(data_dir, shard));
+
+  for (const auto &input : inputs) {
+    const auto reserved = directory / std::filesystem::path(input).filename();
 #ifdef WIN32
-      const bool same = CompareStringOrdinal(destination.c_str(), -1, reserved.c_str(), -1, TRUE) == CSTR_EQUAL;
+    const bool same = CompareStringOrdinal(destination.c_str(), -1, reserved.c_str(), -1, TRUE) == CSTR_EQUAL;
 #else
-      const bool same = destination == reserved;
+    const bool same = destination == reserved;
 #endif
-      if (same) { error = "output aliases a store file: " + reserved.string(); return nullptr; }
-    }
+    if (same) { error = "output aliases a store file: " + reserved.string(); return nullptr; }
   }
+  // Check access and file identity without creating or truncating the target.
   int fd = -1;
 #ifdef WIN32
-  if (_sopen_s(&fd, path, _O_WRONLY | _O_CREAT | _O_TEXT,
+  if (stream != std::wstring::npos) {
+    error = "an export requires a regular filename, not an alternate stream";
+    return nullptr;
+  }
+  if (_sopen_s(&fd, path, _O_WRONLY | _O_TEXT,
                _SH_DENYNO, _S_IREAD | _S_IWRITE) != 0) fd = -1;
 #else
-  fd = open(path, O_WRONLY | O_CREAT, 0666);
+  fd = open(path, O_WRONLY);
 #endif
-  if (fd < 0) { error = std::strerror(errno); return nullptr; }
+  if (fd < 0 && errno != ENOENT) { error = std::strerror(errno); return nullptr; }
+  const bool existing = fd >= 0;
+  if (!existing) {
+    auto status = std::filesystem::symlink_status(path, path_error);
+    if (path_error && path_error != std::errc::no_such_file_or_directory) {
+      error = path_error.message();
+      return nullptr;
+    }
+    if (std::filesystem::is_symlink(status)) {
+      error = "output is a dangling symbolic link";
+      return nullptr;
+    }
+  }
   auto close_fd = [&]() {
 #ifdef WIN32
     _close(fd);
@@ -80,25 +154,22 @@ inline FILE *open_store_output(const char *path, const char *data_dir,
 #endif
   };
 #ifdef WIN32
-  HANDLE output_handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
-  const bool regular = GetFileType(output_handle) == FILE_TYPE_DISK;
+  HANDLE output_handle = existing ? reinterpret_cast<HANDLE>(_get_osfhandle(fd)) : INVALID_HANDLE_VALUE;
+  const bool regular = !existing || GetFileType(output_handle) == FILE_TYPE_DISK;
   BY_HANDLE_FILE_INFORMATION output_info{};
-  if (regular && !GetFileInformationByHandle(output_handle, &output_info)) {
+  if (existing && regular && !GetFileInformationByHandle(output_handle, &output_info)) {
     error = "cannot identify output file"; close_fd(); return nullptr;
   }
 #else
   struct stat output_info{};
-  if (fstat(fd, &output_info) != 0) {
+  if (existing && fstat(fd, &output_info) != 0) {
     error = std::strerror(errno); close_fd(); return nullptr;
   }
-  const bool regular = S_ISREG(output_info.st_mode);
+  const bool regular = !existing || S_ISREG(output_info.st_mode);
 #endif
-  // Protect all shards, including ones excluded by the current query filter.
-  for (int shard = 0; shard <= NET_SHARD_COUNT; ++shard) {
-    const std::string base = shard < NET_SHARD_COUNT
-        ? net_shard_path(data_dir, shard) : std::string(data_dir) + "/topo.db";
-    for (const char *suffix : {"", "-wal", "-shm", "-journal"}) {
-      const std::string input = base + suffix;
+  // Compare the open file against the same inventory to catch hard links.
+  if (existing) {
+    for (const auto &input : inputs) {
       bool same = false;
 #ifdef WIN32
       HANDLE h = CreateFileA(input.c_str(), FILE_READ_ATTRIBUTES,
@@ -135,21 +206,37 @@ inline FILE *open_store_output(const char *path, const char *data_dir,
       }
     }
   }
-  // Devices/pipes retain normal stream semantics; only regular files truncate.
+  if (regular) {
+    if (existing) close_fd();
+    // Follow a valid symlink to its target, preserving the link itself.
+    target_ = existing ? destination.string() : path;
+    std::string candidate = (std::filesystem::path(target_).parent_path() /
+                             ".kmap-output-XXXXXX").string();
 #ifdef WIN32
-  if (regular && _chsize_s(fd, 0) != 0) {
+    if (_mktemp_s(candidate.data(), candidate.size() + 1) != 0 ||
+        _sopen_s(&fd, candidate.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT,
+                 _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0) fd = -1;
 #else
-  if (regular && ftruncate(fd, 0) != 0) {
+    fd = mkstemp(candidate.data());
 #endif
-    error = "cannot truncate output file"; close_fd(); return nullptr;
+    if (fd < 0) {
+      error = std::string("cannot create temporary export: ") + std::strerror(errno);
+      return nullptr;
+    }
+    temporary_ = candidate;
+#ifndef WIN32
+    // Keep ordinary permission bits on replacement. New reports start private.
+    keep_mode_ = existing;
+    mode_ = output_info.st_mode & 0777;
+#endif
   }
 #ifdef WIN32
-  FILE *out = _fdopen(fd, "w");
+  fp_ = _fdopen(fd, "w");
 #else
-  FILE *out = fdopen(fd, "w");
+  fp_ = fdopen(fd, "w");
 #endif
-  if (!out) { error = std::strerror(errno); close_fd(); }
-  return out;
+  if (!fp_) { error = std::strerror(errno); close_fd(); }
+  return fp_;
 }
 
 #endif

@@ -5,9 +5,63 @@ SQLite store. `--net-query` searches that store after the fact — no re-scan
 needed — so you can slice a large sweep by port, service, CVE, ASN, country,
 web fingerprint, or device class.
 
-The offline actual-CLI suites [`tests/query_smoke.py`](../tests/query_smoke.py)
-and [`tests/query_filters.py`](../tests/query_filters.py) check query output,
-errors, stored CVE metadata, filter combinations and numeric argument bounds.
+## Choose a saved-data command
+
+Run `kmap --help-data` for a short guide. Both commands below work on an
+existing local directory. Replace `kmap-data` with your catalog path.
+
+```sh
+kmap --data-dir kmap-data --net-query --nq-count --nq-format json
+kmap --data-dir kmap-data --search "inventory"
+```
+
+| Goal | Command | Save the output |
+|---|---|---|
+| List structured records or count them with `--nq-count` | `--net-query` | `--nq-format json --nq-output report.json` |
+| Look up text in saved records | `--search "inventory"` | `--search-format json --search-output report.json` |
+
+- `--data-dir` selects the catalog. `--datadir` locates Kmap program resources.
+- Choose one command per invocation. Keep `--nq-*` and `--search-*` options
+  with their respective commands. Extra positional words cause an error.
+- Quote a multiword search so the shell passes one argument. SQLite parses
+  that argument as an [FTS5 expression](https://sqlite.org/fts5.html#full_text_query_syntax).
+  An empty, whitespace-only or malformed expression fails even in an empty directory.
+  The default limit is 100 rows. `--search-limit` accepts 1 through 1,000,000.
+- For scripts, check the exit status before reading the result. A successful
+  JSON list with no matches is `[]`. A successful JSON count is an object
+  such as `{"count":0}`. Diagnostics for JSON sent to stdout go to stderr.
+  Text reports keep each record on one line. JSON preserves embedded line
+  breaks and zero bytes as escaped values and repairs invalid UTF-8.
+
+## Keep the catalog and reports separate
+
+Use a dedicated report name. Kmap reserves the 32 shard names, `watchlist.db`,
+`topo.db` and their SQLite `-wal`, `-shm` and `-journal` files even when
+absent. Existing file aliases, including hard links, are checked too. Keep
+the directory and its links stable while exporting. Opening a legacy catalog
+can upgrade its schema. For a backup, close all writers and copy the catalog
+together with its [SQLite WAL files](https://sqlite.org/wal.html#the_wal_file).
+An export contains selected records and cannot restore a complete catalog.
+
+For query, search, cluster, entity graph and topology exports, Kmap writes a
+regular file beside its destination and replaces the previous report only
+after successful reads, writes and close. This needs a writable directory
+and space for the new report alongside the old one. A failed command can
+leave **the previous report** at that path. Check the exit status to tell
+whether the report is fresh.
+
+- A valid symbolic link continues to point to its target. A dangling link
+  is rejected. Other hard links keep the old contents.
+- New files start private on POSIX. Replacement preserves ordinary permission
+  bits. A replacement is a new file, so ownership, ACLs and extended attributes
+  can change. Use a private report directory. Windows alternate data streams
+  are unsupported as report destinations.
+- Stdout, pipes and devices stream directly. A failed stream may contain
+  partial output. A forced shutdown may leave a `.kmap-output-*` temporary file.
+  File replacement does not guarantee durability across a power failure.
+
+See [reproducible testing](testing.md#query-accuracy-and-local-performance)
+for the offline catalog and export checks.
 
 ## Basic use
 

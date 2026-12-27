@@ -165,6 +165,11 @@ jobs:
           make install DESTDIR=/tmp
           tree /tmp/usr
 
+      - name: Saved-data CLI and report preservation (offline)
+        if: startsWith(matrix.name,'macos') || startsWith(matrix.name,'ubuntu')
+        timeout-minutes: 2
+        run: python3 tests/catalog_files.py ./kmap -v
+
       - name: Start FreeBSD VM
         if: startsWith(matrix.name,'freebsd')
         uses: vmactions/freebsd-vm@v1
@@ -292,6 +297,11 @@ jobs:
       - name: Windows stored JSON findings contracts (offline)
         if: startsWith(matrix.name,'windows')
         run: python tests/report_json_contracts.py mswin32/Release/kmap.exe --artifacts test-results/report-json
+
+      - name: Windows saved-data CLI and report preservation (offline)
+        if: startsWith(matrix.name,'windows')
+        timeout-minutes: 2
+        run: python tests/catalog_files.py mswin32/Release/kmap.exe -v
 
       - name: Windows export paths preserve stored data (offline fixtures)
         if: startsWith(matrix.name,'windows')
