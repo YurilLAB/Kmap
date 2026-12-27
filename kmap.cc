@@ -144,6 +144,7 @@
 #include <sys/utsname.h>
 #endif
 
+#include <memory>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -219,6 +220,14 @@ static void auto_enable_sv(const char *reason) {
   }
 }
 
+// KmapOps owns these strings and frees them on cleanup. Repeated flags
+// replace the previous value even if the command is later rejected.
+static void replace_option_value(char *&field, const char *value) {
+  char *next = value ? mkstr(value, value + strlen(value)) : nullptr;
+  free(field);
+  field = next;
+}
+
 /* Parse Kmap-specific long options (--default-creds, --net-scan, etc.).
  * Extracted into a separate function to avoid hitting MSVC's
  * "blocks nested too deeply" (C1061) limit in the main option parser.
@@ -233,13 +242,7 @@ static bool parse_kmap_option(const char *name, const char *arg, bool separate_a
     if (separate_arg && arg[0] == '-' && arg[1] != '\0')
       fatal("--%s needs a value. For a value beginning with '-' use --%s=VALUE. See --help-data.",
             name, name);
-    char *next = nullptr;
-    if (!output || strcmp(arg, "-") != 0) {
-      next = strdup(arg);
-      if (!next) fatal("Out of memory reading --%s.", name);
-    }
-    free(field);
-    field = next;
+    replace_option_value(field, output && strcmp(arg, "-") == 0 ? nullptr : arg);
   };
   /* --default-creds / --web-recon / --cve-map */
   if (strcmp(name, "default-creds") == 0) {
@@ -264,7 +267,7 @@ static bool parse_kmap_option(const char *name, const char *arg, bool separate_a
   } else if (strcmp(name, "import-cves-db") == 0) {
     o.import_cves_db = strdup(arg); return true;
   } else if (strcmp(name, "report") == 0) {
-    o.report_file = strdup(arg); return true;
+    replace_option_value(o.report_file, arg); return true;
   } else if (strcmp(name, "screenshot") == 0) {
     o.screenshot = true; o.web_recon = true;
     auto_enable_sv("--screenshot");
@@ -946,7 +949,13 @@ public:
 #ifndef NOLUA
   double pre_scripttimeout;
 #endif
-  char  *machinefilename, *kiddiefilename, *normalfilename, *xmlfilename, *jsonfilename;
+  // logfilename returns malloc-owned memory. Keep ownership until the name
+  // is replaced, consumed by a log, or transferred to the JSON writer.
+  struct FreeName {
+    void operator()(char *p) const { free(p); }
+  };
+  using Filename = std::unique_ptr<char, FreeName>;
+  Filename machinefilename, kiddiefilename, normalfilename, xmlfilename, jsonfilename;
   bool  iflist, decoys, advanced, raw_scan_options;
   char  *exclude_spec, *exclude_file;
   char  *spoofSource, *decoy_arguments;
@@ -1470,33 +1479,34 @@ void parse_options(int argc, char **argv) {
           o.setXSLStyleSheet("https://github.com/YurilLAB/Kmap/docs/kmap.xsl");
         } else if (strcmp(long_options[option_index].name, "oN") == 0) {
           test_file_name(optarg, long_options[option_index].name);
-          delayed_options.normalfilename = logfilename(optarg, &local_time);
+          delayed_options.normalfilename.reset(logfilename(optarg, &local_time));
         } else if (strcmp(long_options[option_index].name, "oG") == 0
                    || strcmp(long_options[option_index].name, "oM") == 0) {
           test_file_name(optarg, long_options[option_index].name);
-          delayed_options.machinefilename = logfilename(optarg, &local_time);
+          delayed_options.machinefilename.reset(logfilename(optarg, &local_time));
           if (long_options[option_index].name[1] == 'M')
             delayed_options.warn_deprecated("oM", "oG");
         } else if (strcmp(long_options[option_index].name, "oS") == 0) {
           test_file_name(optarg, long_options[option_index].name);
-          delayed_options.kiddiefilename = logfilename(optarg, &local_time);
+          delayed_options.kiddiefilename.reset(logfilename(optarg, &local_time));
         } else if (strcmp(long_options[option_index].name, "oH") == 0) {
           fatal("HTML output is not directly supported, though Kmap includes an XSL for transforming XML output into HTML.  See the man page.");
         } else if (strcmp(long_options[option_index].name, "oX") == 0) {
           test_file_name(optarg, long_options[option_index].name);
-          delayed_options.xmlfilename = logfilename(optarg, &local_time);
+          delayed_options.xmlfilename.reset(logfilename(optarg, &local_time));
         } else if (strcmp(long_options[option_index].name, "oJ") == 0) {
           test_file_name(optarg, long_options[option_index].name);
-          delayed_options.jsonfilename = logfilename(optarg, &local_time);
+          delayed_options.jsonfilename.reset(logfilename(optarg, &local_time));
         } else if (strcmp(long_options[option_index].name, "oA") == 0) {
-          char buf[MAXPATHLEN];
           test_file_name(optarg, long_options[option_index].name);
-          Snprintf(buf, sizeof(buf), "%s.kmap", logfilename(optarg, &local_time));
-          delayed_options.normalfilename = strdup(buf);
-          Snprintf(buf, sizeof(buf), "%s.gkmap", logfilename(optarg, &local_time));
-          delayed_options.machinefilename = strdup(buf);
-          Snprintf(buf, sizeof(buf), "%s.xml", logfilename(optarg, &local_time));
-          delayed_options.xmlfilename = strdup(buf);
+          delayed_options::Filename base(logfilename(optarg, &local_time));
+          auto with_suffix = [&](const char *suffix) {
+            const std::string path = std::string(base.get()) + suffix;
+            return mkstr(path.data(), path.data() + path.size());
+          };
+          delayed_options.normalfilename.reset(with_suffix(".kmap"));
+          delayed_options.machinefilename.reset(with_suffix(".gkmap"));
+          delayed_options.xmlfilename.reset(with_suffix(".xml"));
         } else if (strcmp(long_options[option_index].name, "color") == 0) {
           Color::Mode cmode;
           if (!Color::parse_mode(optarg, cmode))
@@ -1705,7 +1715,7 @@ void parse_options(int argc, char **argv) {
     case 'm':
       delayed_options.warn_deprecated("m", "oG");
       test_file_name(optarg, "oG");
-      delayed_options.machinefilename = logfilename(optarg, &local_time);
+      delayed_options.machinefilename.reset(logfilename(optarg, &local_time));
       break;
     case 'n':
       o.noresolve = true;
@@ -1721,7 +1731,7 @@ void parse_options(int argc, char **argv) {
     case 'o':
       delayed_options.warn_deprecated("o", "oN");
       test_file_name(optarg, "o");
-      delayed_options.normalfilename = logfilename(optarg, &local_time);
+      delayed_options.normalfilename.reset(logfilename(optarg, &local_time));
       break;
     case 'P':
       if (!optarg || *optarg == '\0') {
@@ -2142,25 +2152,24 @@ void  apply_delayed_options() {
   /* Open the log files, now that we know whether the user wants them appended
      or overwritten */
   if (delayed_options.normalfilename) {
-    log_open(LOG_NORMAL, o.append_output, delayed_options.normalfilename);
-    free(delayed_options.normalfilename);
+    log_open(LOG_NORMAL, o.append_output, delayed_options.normalfilename.get());
+    delayed_options.normalfilename.reset();
   }
   if (delayed_options.machinefilename) {
-    log_open(LOG_MACHINE, o.append_output, delayed_options.machinefilename);
-    free(delayed_options.machinefilename);
+    log_open(LOG_MACHINE, o.append_output, delayed_options.machinefilename.get());
+    delayed_options.machinefilename.reset();
   }
   if (delayed_options.kiddiefilename) {
-    log_open(LOG_SKID, o.append_output, delayed_options.kiddiefilename);
-    free(delayed_options.kiddiefilename);
+    log_open(LOG_SKID, o.append_output, delayed_options.kiddiefilename.get());
+    delayed_options.kiddiefilename.reset();
   }
   if (delayed_options.xmlfilename) {
-    log_open(LOG_XML, o.append_output, delayed_options.xmlfilename);
-    free(delayed_options.xmlfilename);
+    log_open(LOG_XML, o.append_output, delayed_options.xmlfilename.get());
+    delayed_options.xmlfilename.reset();
   }
   if (delayed_options.jsonfilename) {
-    o.json_output_file = delayed_options.jsonfilename;
+    o.json_output_file = delayed_options.jsonfilename.release();
     json_initialize(o.json_output_file);
-    delayed_options.jsonfilename = nullptr;
   }
   if (o.yuril_export_dir) {
     yuril_export_initialize(o.yuril_export_dir);

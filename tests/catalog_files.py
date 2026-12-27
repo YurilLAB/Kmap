@@ -28,6 +28,19 @@ MODES = (
 
 
 class CatalogFiles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.environ.get("KMAP_TEST_LSAN") == "1":
+            # Instrument only the Kmap subprocess, leaving the test runner alone.
+            library = subprocess.check_output(["g++", "-print-file-name=liblsan.so"],
+                                              text=True).strip()
+            if not Path(library).is_file():
+                raise RuntimeError("LeakSanitizer runtime missing")
+            instrument = patch.dict(ENV, LD_PRELOAD=library,
+                                    LSAN_OPTIONS="exitcode=23:fast_unwind_on_malloc=0")
+            instrument.start()
+            cls.addClassCleanup(instrument.stop)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -144,7 +157,7 @@ class CatalogFiles(unittest.TestCase):
                     with self.subTest(mode=mode[0], link=link.name, file=bool(output)):
                         result = self.invoke(*mode[:-1], *output, success=False)
                         self.assertIn(link.name.encode(), result.stderr)
-                        self.assertNotIn(b"result(s) from", result.stdout)
+                        self.assertNotIn(b"result(s) from", result.stdout + result.stderr)
                         self.assertEqual(self.output.read_bytes(), PREVIOUS)
                         self.assertTrue(link.is_symlink())
                         self.assertFalse(missing.exists())
@@ -300,7 +313,7 @@ class CatalogFiles(unittest.TestCase):
                     if existing:
                         self.output.write_bytes(PREVIOUS)
                     result = self.invoke(*mode, self.output, success=False)
-                    self.assertNotIn(b"result(s) from", result.stdout)
+                    self.assertNotIn(b"result(s) from", result.stdout + result.stderr)
                     self.assertIn(b"ERROR", result.stderr)
                     if existing:
                         self.assertEqual(self.output.read_bytes(), PREVIOUS)
@@ -322,7 +335,7 @@ class CatalogFiles(unittest.TestCase):
                 self.output.write_bytes(PREVIOUS)
                 result = self.invoke(*mode, self.output, success=False, preexec_fn=limit_file)
                 self.assertIn(b"write", result.stderr)
-                self.assertNotIn(b"result(s) from", result.stdout)
+                self.assertNotIn(b"result(s) from", result.stdout + result.stderr)
                 self.assertEqual(self.output.read_bytes(), PREVIOUS)
 
     def test_successful_replacement(self):
@@ -479,6 +492,11 @@ class CatalogFiles(unittest.TestCase):
         self.invoke("--net-query", "--nq-count", "-oX", "existing", success=False)
         self.assertEqual(files[1].read_bytes(), PREVIOUS)
 
+    def test_empty_text_report_has_separate_summary(self):
+        result = self.invoke("--net-query")
+        self.assertEqual(result.stdout.splitlines(), [b"No matching results found."])
+        self.assertIn(b"net-query: 0 result(s) from ", result.stderr)
+
     def test_stream_and_file_match(self):
         self.create_store()
         dash = self.data / "-"
@@ -497,15 +515,21 @@ class CatalogFiles(unittest.TestCase):
                         self.invoke(*args, mode[-1], "./-")
                         self.assertEqual(dash.read_bytes(), expected)
 
-    @patch.dict(ENV)
+    def test_repeated_log_names_on_rejected_commands(self):
+        # Every option before a rejected command is still parsed. The leak
+        # check must cover replaced names as well as date-expanded prefixes.
+        for flags in (("-oA", "log-%Y", "-oA", "next"),
+                      ("-oN", "first", "-oA", "other", "-oG", "last"),
+                      ("-oS", "a", "-oS", "b", "-oX", "c", "-oX", "d"),
+                      ("-oJ", "a", "-oJ", "b", "--report", "c", "--report", "d")):
+            with self.subTest(flags=flags):
+                result = self.invoke("--net-query", *flags, success=False)
+                self.assertIn(b"--nq-output", result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertEqual(list(self.data.iterdir()), [])
+
     def test_repeated_options_use_last_value(self):
         self.create_store()
-        if os.environ.get("KMAP_TEST_LSAN") == "1":
-            # Instrument only the Kmap subprocess, leaving the test runner alone.
-            library = subprocess.check_output(["g++", "-print-file-name=liblsan.so"],
-                                              text=True).strip()
-            self.assertTrue(Path(library).is_file(), "LeakSanitizer runtime missing")
-            ENV.update(LD_PRELOAD=library, LSAN_OPTIONS="exitcode=23:fast_unwind_on_malloc=0")
         for mode in MODES:
             with self.subTest(mode=mode[0]):
                 flags = ("--nq-service", "paper") if mode == MODES[0] else ("--search", "paper")

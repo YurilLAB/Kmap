@@ -162,10 +162,11 @@ jobs:
         timeout-minutes: 2
         run: python3 tests/catalog_files.py ./kmap -v
 
-      - name: Check repeated saved-data options under LeakSanitizer
+      - name: Check saved-data commands and rejected output flags under LeakSanitizer
+        timeout-minutes: 3
         env:
           KMAP_TEST_LSAN: "1"
-        run: python3 tests/catalog_files.py ./kmap CatalogFiles.test_repeated_options_use_last_value -v
+        run: python3 tests/catalog_files.py ./kmap -v
 
       - name: Check saved-data benchmark results on 1,000 rows
         timeout-minutes: 2

@@ -39,6 +39,15 @@ class Handler(socketserver.BaseRequestHandler):
             self.request.recv(4096)
 
 
+def check_upgraded_output(artifacts):
+    report = (artifacts / "query-upgraded.stdout.log").read_text(errors="replace")
+    diagnostics = (artifacts / "query-upgraded.stderr.log").read_text(errors="replace")
+    require(report.strip() == "No matching results found.",
+            f"expected an empty report for {FIXED_CVE}, got {report[:200]!r}")
+    require(any(line.startswith("net-query: 0 result(s) from ") for line in diagnostics.splitlines()),
+            "missing zero-result summary on stderr")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -76,8 +85,7 @@ def main():
             server.shutdown()
             server.server_close()
         runner.run("query-upgraded", query, timeout=30)
-        text = (runner.artifacts / "query-upgraded.stdout.log").read_text(errors="replace")
-        require("0 result(s)" in text, f"upgraded host still reported for {FIXED_CVE}")
+        check_upgraded_output(runner.artifacts)
         runner.run("report", [binary, "--report-only", "--data-dir", str(data),
                               "--findings-dir", str(findings)], timeout=60)
         reports = "".join(p.read_text(errors="replace") for p in findings.rglob("*") if p.is_file())

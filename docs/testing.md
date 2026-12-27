@@ -168,12 +168,13 @@ database's WAL and shared memory files survive a rejected export. Broken
 links must fail without creating a replacement database. `export_paths.py`
 checks other reserved paths.
 
-The Linux unit job runs the repeated-option test again with GCC LeakSanitizer
-loaded into the Kmap child process. To reproduce it on Linux with liblsan
-installed, run
+The Linux unit job repeats the catalog suite with GCC LeakSanitizer
+loaded into the Kmap child process. The checks include repeated options,
+date-expanded filenames and output options rejected before opening files.
+To reproduce the run on Linux with liblsan installed, use
 
 ```sh
-KMAP_TEST_LSAN=1 python3 tests/catalog_files.py ./kmap CatalogFiles.test_repeated_options_use_last_value -v
+KMAP_TEST_LSAN=1 python3 tests/catalog_files.py ./kmap -v
 ```
 
 A separate test updates two rows in a WAL database while both saved-data
