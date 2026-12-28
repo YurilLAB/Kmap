@@ -97,17 +97,27 @@ reloads, text and XML comparisons, standard input and all three exit codes.
 A large-record test verifies that the writer emits the first entry before
 visiting the last. It avoids hardware-dependent timing and memory limits.
 
-The compatibility jobs on Python 3.10 and 3.14 build a source archive,
-build a wheel from it, install the wheel and exercise the installed command
-outside the checkout. They run the suite with and without Python optimization.
+The Python 3.10 and 3.14 jobs run the top-level configure and Ndiff build
+rules with Python packaging tools installed. They check that the CLI checkout
+skips the absent Zekmap GUI and that an explicit GUI request fails at configure
+time. They build a wheel from the source archive, install it and exercise the
+installed command outside the checkout after staging a second copy. They run
+the suite with and without Python optimization.
+
+The same jobs render a DTD-validated saved report with the shipped
+[HTML stylesheet](kmap.xsl). The fixture checks repeated addresses, hostname
+selection, port details and traces with optional fields.
 The jobs install `lxml` to validate output against [ndiff.dtd](../ndiff/docs/ndiff.dtd)
 for every pair of bundled and synthetic reports in both verbosity modes.
 Local runs skip this check if `lxml` is unavailable. The write failure check
-requires `/dev/full`. To reproduce the package checks in a virtual environment, run
+requires `/dev/full`. To reproduce the build and XML tests in a fresh checkout
+with a virtual environment, run
 
 ```sh
-python -m pip install build 'lxml>=5,<7'
-python -m build ndiff
+python -m pip install build setuptools 'lxml>=5,<7'
+./configure --no-recursion
+make -o makefile.dep build-ndiff
+python tests/report_stylesheet.py -v
 python -m pip install --force-reinstall --no-deps ndiff/dist/*.whl
 ndiff --quiet ndiff/test-scans/empty.xml ndiff/test-scans/empty.xml
 (cd ndiff && python ndifftest.py && python -O ndifftest.py)

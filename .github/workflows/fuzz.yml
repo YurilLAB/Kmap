@@ -59,7 +59,7 @@ jobs:
 
       - name: Preserve sanitizer diagnostics and test-owned fixtures
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sanitizer-harness-results
           path: |
@@ -100,7 +100,7 @@ jobs:
           python3 tests/run_offline_fuzz.py --binary test-results/storage/fuzzer --corpus fuzz/corpus/enrichment-store --output test-results/storage/seed-1337 --seconds 30 --seed 1337
       - name: Preserve storage corpus, failures and statistics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: enrichment-libfuzzer-results
           path: |
@@ -133,7 +133,7 @@ jobs:
           python3 tests/run_offline_fuzz.py --binary test-results/fuzz_jsonescape --output test-results/seed-1337 --seconds 30 --seed 1337
       - name: Preserve corpus, crashes, commands and statistics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: json-libfuzzer-results
           path: |

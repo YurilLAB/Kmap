@@ -18,16 +18,25 @@ on:
       - "**/*.cc"
       - "**/*.c"
       - "**/*.h"
+      - "**/Makefile.in"
+      - "**/configure"
+      - "**/configure.ac"
+      - "m4/**"
       - ".github/workflows/codeql.yml"
   pull_request:
     paths:
       - "**/*.cc"
       - "**/*.c"
       - "**/*.h"
+      - "**/Makefile.in"
+      - "**/configure"
+      - "**/configure.ac"
+      - "m4/**"
+      - ".github/workflows/codeql.yml"
   schedule:
-    # Weekly full re-scan (Mondays 07:23 UTC) so newly-published CodeQL queries
+    # Weekly full re-scan (Mondays 07:29 UTC) so newly-published CodeQL queries
     # run against main even when the code has not changed.
-    - cron: "23 7 * * 1"
+    - cron: "29 7 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -51,7 +60,7 @@ jobs:
           sudo apt-get install -y build-essential clang libpcap-dev libnet-dev libpcre2-dev
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: c-cpp
           build-mode: manual
@@ -63,6 +72,6 @@ jobs:
           make
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:c-cpp"

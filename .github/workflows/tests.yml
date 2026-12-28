@@ -10,12 +10,14 @@ on:
       - "**/*.cc"
       - "**/*.h"
       - "**/*.c"
-      - "Makefile.in"
-      - "configure"
-      - "configure.ac"
+      - "**/Makefile.in"
+      - "**/configure"
+      - "**/configure.ac"
       - "m4/**"
       - "tests/**"
       - "ndiff/**"
+      - "docs/kmap.xsl"
+      - "docs/kmap.dtd"
       - "scripts/update_epss_kev.py"
       - "scripts/update_cves.py"
       - "scripts/add_cves.py"
@@ -48,9 +50,33 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Build a wheel from the source distribution
         run: |
-          python -m pip install build 'lxml>=5,<7'
-          python -m build ndiff
+          set -euo pipefail
+          python -m pip install build setuptools 'lxml>=5,<7'
+          if ./configure --no-recursion --with-zekmap > "$RUNNER_TEMP/zekmap.log" 2>&1; then
+            echo "::error::configure accepted a missing GUI"
+            exit 1
+          fi
+          grep -F -- '--with-zekmap requires the Zekmap sources' "$RUNNER_TEMP/zekmap.log"
+          ./configure --no-recursion
+          grep -Fx 'BUILDNDIFF=build-ndiff' Makefile
+          grep -Fx 'BUILDZEKMAP=' Makefile
+          # No native subprojects were configured, so skip C++ dependencies.
+          make -o makefile.dep build-ndiff
           python -m pip install --force-reinstall --no-deps ndiff/dist/*.whl
+      - name: Stage Ndiff without changing the active Python installation
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/ndiff stage"
+          make -o makefile.dep install-ndiff DESTDIR="$stage" prefix=/opt/kmap
+          test -x "$stage/opt/kmap/bin/ndiff"
+          cmp ndiff/docs/ndiff.1 "$stage/opt/kmap/share/man/man1/ndiff.1"
+          cmp ndiff/ndiff.py "$stage"/opt/kmap/lib*/python*/site-packages/ndiff.py
+          if make -o makefile.dep uninstall DESTDIR="$stage" prefix=/opt/kmap > "$RUNNER_TEMP/uninstall.log" 2>&1; then
+            echo "::error::staged uninstall must not call pip uninstall"
+            exit 1
+          fi
+          grep -F 'pip cannot uninstall Ndiff under DESTDIR' "$RUNNER_TEMP/uninstall.log"
+          test -x "$stage/opt/kmap/bin/ndiff"
       - name: Exercise the installed entry point away from the source tree
         working-directory: ${{ runner.temp }}
         run: |
@@ -71,6 +97,8 @@ jobs:
           schema = source / "docs/ndiff.dtd"
           etree.DTD(str(schema)).assertValid(etree.parse("changes.xml"))
           PY
+      - name: Render saved XML reports and check navigation and table contents
+        run: python tests/report_stylesheet.py -v
       - name: Check comparison, streaming, error paths and the XML schema
         working-directory: ndiff
         run: |
@@ -252,11 +280,13 @@ jobs:
 
       - name: Preserve unit and runtime diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-runtime-results
+          # The write-error fixture links to a device that ZIP cannot store.
           path: |
             test-results/
+            !test-results/pipeline-errors/full-device-findings/findings_0000001-0000003.txt
             config.log
           retention-days: 14
 
@@ -287,7 +317,7 @@ jobs:
 
       - name: Preserve TLS test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jarm-results
           path: test-results/jarm/
