@@ -5,6 +5,7 @@
 import contextlib
 import gc
 import io
+import ipaddress
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,7 @@ import xml
 xml.__path__ = [x for x in xml.__path__ if "_xmlplus" not in x]
 
 import xml.dom.minidom
+import xml.etree.ElementTree as ET
 import xml.sax
 
 import ndiff
@@ -1301,6 +1303,72 @@ def call_quiet(args, **kwargs):
     return subprocess.run([sys.executable, *args], stdout=subprocess.DEVNULL,
                           stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONPATH="."),
                           timeout=10, **kwargs).returncode
+
+
+class fixture_privacy_test(unittest.TestCase):
+    def convert(self, data):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "original.xml"
+            source.write_bytes(data)
+            return subprocess.run([sys.executable, "test-scans/anonymize.py", str(source)],
+                                  capture_output=True, timeout=10)
+
+    def test_private_fields_and_aliases(self):
+        report = """<?xml version="1.0" encoding="UTF-16"?>
+        <!-- original private name -->
+        <kmaprun args="kmap secret.example">
+          <host><address addrtype="ipv6" addr="2001:db8::1"/>
+            <address addrtype="mac" addr="AA:BB:CC:DD:EE:FF"/>
+            <hostnames><hostname type="PTR"
+              name='secret&#46;example'/></hostnames>
+            <ports><port protocol="tcp" portid="1">
+              <state state="open" reason_ip="::ffff:192.0.2.9"/>
+              <service name="test" hostname="SECRET.example" version="1.2.3.4"
+                       servicefp='original fingerprint'/>
+              <script id="sample" output="secret.example &amp; 2001:db8::1"/>
+            </port></ports>
+            <trace><hop host="secret.example" ipaddr="2001:0db8:0:0:0:0:0:1"/>
+              <hop ipaddr="::1"/><hop ipaddr="192.0.2.9"/></trace>
+          </host>
+        </kmaprun>""".encode('utf-16')
+        result = self.convert(report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual(result.stdout, self.convert(report).stdout)
+        for original in [b'secret', b'original', b'2001:', b'192.0.2.9', b'aa:bb:', b'servicefp']:
+            self.assertNotIn(original, result.stdout.lower())
+        doc = ET.fromstring(result.stdout)
+        self.assertNotIn('args', doc.attrib)
+        name = doc.find('.//hostname').get('name')
+        self.assertTrue(name.endswith('.example.com'))
+        self.assertEqual(name, doc.find('.//service').get('hostname'))
+        self.assertEqual(name, doc.find('.//hop').get('host'))
+        self.assertEqual(doc.find('.//service').get('version'), '1.2.3.4')
+        addr = doc.find('.//address').get('addr')
+        self.assertEqual(addr, doc.find('.//hop').get('ipaddr'))
+        self.assertEqual(doc.find('.//script').get('output'), f'{name} & {addr}')
+        for value in [addr, doc.findall('.//hop')[1].get('ipaddr'), doc.find('.//state').get('reason_ip')]:
+            self.assertIn(ipaddress.ip_address(value), ipaddress.ip_network('fd00::/8'))
+        self.assertIn(ipaddress.ip_address(doc.findall('.//hop')[2].get('ipaddr')),
+                      ipaddress.ip_network('10.0.0.0/8'))
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "needs /dev/full")
+    def test_fixture_write_failure(self):
+        with open("/dev/full", "wb") as full:
+            result = subprocess.run([sys.executable, "test-scans/anonymize.py", "test-scans/simple.xml"],
+                                    stdout=full, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"could not write", result.stderr)
+        self.assertNotIn(b"Exception ignored", result.stderr)
+
+    def test_bad_fixture_does_not_emit_partial_xml_or_names(self):
+        for data in (b'<kmaprun><hostname name="private.example"/>',
+                     b'<kmaprun><address addr="private.example"/></kmaprun>'):
+            result = self.convert(data)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b'')
+            self.assertNotIn(b'private.example', result.stderr)
+            self.assertNotIn(b'Traceback', result.stderr)
 
 
 class exit_code_test(unittest.TestCase):

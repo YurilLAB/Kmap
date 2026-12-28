@@ -69,6 +69,20 @@ visits each record and prints aligned text one row at a time after computing
 column widths. A failed comparison may leave partial output. Check the exit
 status before using a redirected report.
 
+Preparing test fixtures
+
+From the Ndiff source directory, run
+
+    python3 test-scans/anonymize.py original.xml > fixture.xml
+
+Use a separate output file. This helper reads the report into memory. It
+replaces structured addresses and hostnames with deterministic aliases and
+omits command arguments, profile names, service fingerprints, processing
+instructions and comments. It also attempts to replace addresses and known
+names in text. Aliases can be linked across files. Review all output before
+sharing, especially script text, banners and other free-form fields that
+can still contain identifying information.
+
 History
 
 Ndiff started as a project by Michael Pattrick <mpattrick@rhinovirus.org>
