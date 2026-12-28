@@ -102,7 +102,8 @@ rules with Python packaging tools installed. They check that the CLI checkout
 skips the absent Zekmap GUI and that an explicit GUI request fails at configure
 time. They build a wheel from the source archive, install it and exercise the
 installed command outside the checkout after staging a second copy. They run
-the suite with and without Python optimization.
+the suite in the checkout and repeat it with Python optimization from the
+unpacked source archive to detect missing tests, helpers or fixtures.
 
 The same jobs render a DTD-validated saved report with the shipped
 [HTML stylesheet](kmap.xsl). The fixture checks repeated addresses, hostname

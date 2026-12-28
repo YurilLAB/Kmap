@@ -102,7 +102,13 @@ jobs:
       - name: Check comparison, streaming, error paths and the XML schema
         working-directory: ndiff
         run: |
+          set -euo pipefail
           timeout 90 python -W error::ResourceWarning ndifftest.py
+          # Exercise the packaged tests and fixtures without the checkout.
+          archive="$RUNNER_TEMP/ndiff-source"
+          mkdir "$archive"
+          tar -xzf dist/*.tar.gz --strip-components=1 -C "$archive"
+          cd "$archive"
           timeout 90 python -O -W error::ResourceWarning ndifftest.py
 
   unit-tests:
