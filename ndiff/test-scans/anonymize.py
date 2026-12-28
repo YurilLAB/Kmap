@@ -112,7 +112,8 @@ def main():
         # Do not retry a failed flush at interpreter shutdown (exit 120).
         with contextlib.suppress(OSError):
             sys.stdout.close()
-        parser.error('could not write the XML report')
+        # Formatting usage can inspect stdout for color or terminal width.
+        parser.exit(2, f'{parser.prog}: could not write the XML report\n')
 
 
 if __name__ == '__main__':

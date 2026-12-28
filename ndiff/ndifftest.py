@@ -1397,12 +1397,18 @@ class fixture_privacy_test(unittest.TestCase):
 
     @unittest.skipUnless(Path("/dev/full").exists(), "needs /dev/full")
     def test_fixture_write_failure(self):
+        # A forced color policy or terminal size can mask closed-stdout
+        # errors in argparse when running interactively.
+        env = os.environ.copy()
+        for key in ("TERM", "NO_COLOR", "FORCE_COLOR", "PYTHON_COLORS", "COLUMNS", "LINES"):
+            env.pop(key, None)
         with open("/dev/full", "wb") as full:
             result = subprocess.run([sys.executable, "test-scans/anonymize.py", "test-scans/simple.xml"],
-                                    stdout=full, stderr=subprocess.PIPE, timeout=10)
-        self.assertEqual(result.returncode, 2)
+                                    stdout=full, stderr=subprocess.PIPE, timeout=10, env=env)
+        self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(b"could not write", result.stderr)
         self.assertNotIn(b"Exception ignored", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
 
     def test_bad_fixture_does_not_emit_partial_xml_or_names(self):
         for data in (b'<kmaprun><hostname name="private.example"/>',
