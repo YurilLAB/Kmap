@@ -46,7 +46,7 @@
 <xsl:variable name="start"><xsl:value-of select="/kmaprun/@startstr" /></xsl:variable>
 <xsl:variable name="end"><xsl:value-of select="/kmaprun/runstats/finished/@timestr" /> </xsl:variable>
 <xsl:variable name="totaltime"><xsl:value-of select="/kmaprun/runstats/finished/@time -/kmaprun/@start" /></xsl:variable>
-<xsl:key name="portstatus" match="@state" use="."/>
+<xsl:key name="hosts" match="host" use="address[1]/@addr"/>
 <!-- ............................................................ -->
 
 
@@ -361,21 +361,19 @@
       }
            
       function togglePorts(tableID,portState) {
-        var table = document.getElementById(tableID);    
-        var tbody = table.getElementsByTagName("tbody")[0];
-        var rows = tbody.getElementsByTagName("tr");
-        for (var i=0; i < rows.length; i++) {
-          var value = rows[i].getElementsByTagName("td")[2].firstChild.nodeValue;
-          if (value == portState) {
-            rows[i].style.display = (rows[i].style.display == 'none')?'':'none';
+        var groups = document.getElementById(tableID).tBodies;
+        for (var i = 0; i < groups.length; i++) {
+          if (groups[i].className == portState) {
+            var style = groups[i].style;
+            style.display = style.display == 'none' ? '' : 'none';
           }
         }
       }
-      
+
       function toggleAll(portState) {
         var allTables = document.getElementsByTagName("table");
         for (var c=0; c < allTables.length; c++) {
-          if (allTables[c].id != "") {
+          if (allTables[c].id.indexOf("porttable_") == 0) {
             togglePorts(allTables[c].id, portState)
           }
         }
@@ -416,7 +414,7 @@
         <li>
           <xsl:text> | </xsl:text>
           <xsl:element name="a">
-            <xsl:attribute name="href">#host_<xsl:value-of select="translate(address/@addr, '.', '_') " /></xsl:attribute>
+            <xsl:attribute name="href">#host_<xsl:call-template name="host-anchor"/></xsl:attribute>
             <xsl:attribute name="class">
               <xsl:choose>
                 <xsl:when test="status/@state = 'up'">up</xsl:when>
@@ -424,28 +422,18 @@
               </xsl:choose>
             </xsl:attribute>
                     
-            <xsl:variable name="var_address" select="address/@addr" />
-            <xsl:if test="count(hostnames/hostname) > 0">
-              <xsl:for-each select="hostnames">
-                <xsl:choose>
-
-                  <xsl:when test="hostname/@type='user'">
-                    <xsl:value-of select="hostname/@name"/>
-                    (<xsl:value-of select="$var_address"/>)
-                  </xsl:when>
-
-                  <xsl:otherwise>
-                    <xsl:for-each select="hostname/@name[hostname/@type='PTR']"/>
-                    <xsl:value-of select="hostname/@name"/> (<xsl:value-of select="$var_address"/>)
-                  </xsl:otherwise>
-
-                </xsl:choose>
-              </xsl:for-each>
+            <xsl:variable name="names" select="hostnames/hostname[string(@name)]"/>
+            <xsl:if test="$names">
+              <xsl:choose>
+                <xsl:when test="$names[@type='user']">
+                  <xsl:value-of select="$names[@type='user']/@name"/>
+                </xsl:when>
+                <xsl:otherwise><xsl:value-of select="$names/@name"/></xsl:otherwise>
+              </xsl:choose>
+              <xsl:text> (</xsl:text>
             </xsl:if>
-
-            <xsl:if test="count(hostnames/hostname) = 0">
-              <xsl:value-of select="address/@addr"/>
-            </xsl:if>
+            <xsl:value-of select="address/@addr"/>
+            <xsl:if test="$names"><xsl:text>)</xsl:text></xsl:if>
           </xsl:element>
 
 
@@ -499,14 +487,20 @@
 
 <!-- host -->
 <!-- ............................................................ -->
+<!-- Preserve existing bookmarks for the first occurrence of each address. -->
+<xsl:template name="host-anchor">
+  <xsl:value-of select="translate(address/@addr, '.', '_')"/>
+  <xsl:if test="generate-id() != generate-id(key('hosts', address[1]/@addr)[1])">
+    <xsl:text>_</xsl:text><xsl:value-of select="generate-id()"/>
+  </xsl:if>
+</xsl:template>
+
 <xsl:template match="host">
 
   <hr class="print_only" />
-  
-  <xsl:variable name="var_address" select="address/@addr" />
-  
+
   <xsl:element name="a">
-    <xsl:attribute name="name">host_<xsl:value-of select="translate(address/@addr, '.', '_') " /></xsl:attribute>
+    <xsl:attribute name="name">host_<xsl:call-template name="host-anchor"/></xsl:attribute>
   </xsl:element>
 
   <xsl:choose>
@@ -537,7 +531,7 @@
       </xsl:if>
 
       <xsl:element name="a">
-        <xsl:attribute name="href">javascript:toggle('hostblock_<xsl:value-of select="$var_address"/>');</xsl:attribute>
+        <xsl:attribute name="href">javascript:toggle('hostblock_<xsl:value-of select="generate-id()"/>');</xsl:attribute>
         <xsl:attribute name="class">host_down</xsl:attribute>
         <span class="noprint"><small> (click to expand)</small></span>
       </xsl:element>
@@ -548,7 +542,7 @@
 
   
   <xsl:element name="div">
-    <xsl:attribute name="id">hostblock_<xsl:value-of select="$var_address"/></xsl:attribute>
+    <xsl:attribute name="id">hostblock_<xsl:value-of select="generate-id()"/></xsl:attribute>
     <xsl:choose>
 
       <xsl:when test="status/@state = 'up'">
@@ -584,13 +578,13 @@
   <br />
   
   <xsl:element name="a">
-    <xsl:attribute name="href">javascript:toggle('metrics_<xsl:value-of select="$var_address"/>');</xsl:attribute>
+    <xsl:attribute name="href">javascript:toggle('metrics_<xsl:value-of select="generate-id()"/>');</xsl:attribute>
     Misc Metrics <span class="noprint"><small> (click to expand)</small></span>
   </xsl:element>
   
   
   <xsl:element name="div">
-    <xsl:attribute name="id">metrics_<xsl:value-of select="$var_address"/></xsl:attribute>
+    <xsl:attribute name="id">metrics_<xsl:value-of select="generate-id()"/></xsl:attribute>
     <xsl:attribute name="class">hidden</xsl:attribute>
 		
     <table cellspacing="1">
@@ -666,7 +660,6 @@
 <!-- ports -->
 <!-- ............................................................ -->
 <xsl:template match="ports">
-  <xsl:variable name="var_address" select="../address/@addr" />
   <h3>Ports</h3>
   <xsl:for-each select="extraports">
     <xsl:if test="@count > 0">
@@ -682,27 +675,25 @@
     </ul>
   </xsl:for-each>
 
-  <xsl:if test="count(port) > 0">
-  
-    
-    <xsl:for-each select="port/state/@state[generate-id()=generate-id(key('portstatus',.))]" />
+  <xsl:if test="port">
     <xsl:variable name="closed_count" select="count(port/state[@state='closed'])" />
     <xsl:variable name="filtered_count" select="count(port/state[@state='filtered'])" />
      
   
     <xsl:element name="table">
-      <xsl:attribute name="id">porttable_<xsl:value-of select="$var_address"/></xsl:attribute>
+      <xsl:attribute name="id">porttable_<xsl:value-of select="generate-id()"/></xsl:attribute>
       <xsl:attribute name="cellspacing">1</xsl:attribute>
     
-    <tr class="head">
+      <thead>
+      <tr class="head">
         <td colspan="2">Port</td>
         <td>State 
           <xsl:element name="a">
-            <xsl:attribute name="href">javascript:togglePorts('porttable_<xsl:value-of select="$var_address"/>','closed');</xsl:attribute>
+            <xsl:attribute name="href">javascript:togglePorts('porttable_<xsl:value-of select="generate-id()"/>','closed');</xsl:attribute>
             <span class="noprint"><small> (toggle closed [<xsl:value-of select="$closed_count"/>] </small></span>
           </xsl:element>
           <xsl:element name="a">
-            <xsl:attribute name="href">javascript:togglePorts('porttable_<xsl:value-of select="$var_address"/>','filtered');</xsl:attribute>
+            <xsl:attribute name="href">javascript:togglePorts('porttable_<xsl:value-of select="generate-id()"/>','filtered');</xsl:attribute>
             <span class="noprint"><small> | filtered [<xsl:value-of select="$filtered_count"/>])</small></span>
           </xsl:element>
         </td>
@@ -712,8 +703,8 @@
         <td>Version</td>
         <td>Extra info</td>
       </tr>
-
-      <xsl:apply-templates/>
+      </thead>
+      <xsl:apply-templates select="port"/>
     </xsl:element>
   </xsl:if>
 </xsl:template>
@@ -722,92 +713,36 @@
 <!-- port -->
 <!-- ............................................................ -->
 <xsl:template match="port">
-
-  <xsl:choose>
-    <xsl:when test="state/@state = 'open'">
-      <tr class="open">
-        <td><xsl:value-of select="@portid" /></td>
-        <td><xsl:value-of select="@protocol" /></td>
-        <td><xsl:value-of select="state/@state" /></td>
-        <td><xsl:value-of select="service/@name" /><xsl:text>&#xA0;</xsl:text></td>
-	<td><xsl:value-of select="state/@reason"/>
-          <xsl:if test="state/@reason_ip">
-            <xsl:text> from </xsl:text>
-            <xsl:value-of select="state/@reason_ip"/>
-          </xsl:if>
-        </td>
-        <td><xsl:value-of select="service/@product" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@version" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@extrainfo" /><xsl:text>&#xA0;</xsl:text></td>
+  <!-- A toggle hides the port and its script results as one group. -->
+  <tbody>
+    <xsl:if test="state/@state='closed' or state/@state='filtered'">
+      <xsl:attribute name="class"><xsl:value-of select="state/@state"/></xsl:attribute>
+    </xsl:if>
+    <tr>
+      <xsl:if test="state/@state='open' or state/@state='closed' or state/@state='filtered'">
+        <xsl:attribute name="class"><xsl:value-of select="state/@state"/></xsl:attribute>
+      </xsl:if>
+      <td><xsl:value-of select="@portid"/></td>
+      <td><xsl:value-of select="@protocol"/></td>
+      <td><xsl:value-of select="state/@state"/></td>
+      <td><xsl:value-of select="service/@name"/><xsl:text>&#xA0;</xsl:text></td>
+      <td><xsl:value-of select="state/@reason"/>
+        <xsl:if test="state/@reason_ip">
+          <xsl:text> from </xsl:text><xsl:value-of select="state/@reason_ip"/>
+        </xsl:if>
+      </td>
+      <td><xsl:value-of select="service/@product"/><xsl:text>&#xA0;</xsl:text></td>
+      <td><xsl:value-of select="service/@version"/><xsl:text>&#xA0;</xsl:text></td>
+      <td><xsl:value-of select="service/@extrainfo"/><xsl:text>&#xA0;</xsl:text></td>
+    </tr>
+    <xsl:for-each select="script">
+      <tr class="script">
+        <td></td>
+        <td><xsl:value-of select="@id"/><xsl:text>&#xA0;</xsl:text></td>
+        <td colspan="6"><pre><xsl:value-of select="@output"/><xsl:text>&#xA0;</xsl:text></pre></td>
       </tr>
-
-      <xsl:for-each select="script">
-        <tr class="script">
-          <td></td>
-          <td><xsl:value-of select="@id"/> <xsl:text>&#xA0;</xsl:text></td>
-          <td colspan="6">
-            <pre><xsl:value-of select="@output"/> <xsl:text>&#xA0;</xsl:text></pre>
-          </td>
-        </tr>
-
-      </xsl:for-each>
-    </xsl:when>
-
-    <xsl:when test="state/@state = 'filtered'">
-      <tr class="filtered">
-        <td><xsl:value-of select="@portid" /></td>
-        <td><xsl:value-of select="@protocol" /></td>
-        <td><xsl:value-of select="state/@state" /></td>
-        <td><xsl:value-of select="service/@name" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="state/@reason"/>
-          <xsl:if test="state/@reason_ip">
-            <xsl:text> from </xsl:text>
-            <xsl:value-of select="state/@reason_ip"/>
-          </xsl:if>
-        </td>
-        <td><xsl:value-of select="service/@product" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@version" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@extrainfo" /><xsl:text>&#xA0;</xsl:text></td>
-      </tr>
-    </xsl:when>
-
-    <xsl:when test="state/@state = 'closed'">
-      <tr class="closed">
-        <td><xsl:value-of select="@portid" /></td>
-        <td><xsl:value-of select="@protocol" /></td>
-        <td><xsl:value-of select="state/@state" /></td>
-        <td><xsl:value-of select="service/@name" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="state/@reason"/>
-          <xsl:if test="state/@reason_ip">
-            <xsl:text> from </xsl:text>
-            <xsl:value-of select="state/@reason_ip"/>
-          </xsl:if>
-        </td>
-        <td><xsl:value-of select="service/@product" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@version" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@extrainfo" /><xsl:text>&#xA0;</xsl:text></td>
-      </tr>
-    </xsl:when>
-
-    <xsl:otherwise>
-      <tr>
-        <td><xsl:value-of select="@portid" /></td>
-        <td><xsl:value-of select="@protocol" /></td>
-        <td><xsl:value-of select="state/@state" /></td>
-        <td><xsl:value-of select="service/@name" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="state/@reason"/>
-          <xsl:if test="state/@reason_ip">
-            <xsl:text> from </xsl:text>
-            <xsl:value-of select="state/@reason_ip"/>
-          </xsl:if>
-	</td>
-        <td><xsl:value-of select="service/@product" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@version" /><xsl:text>&#xA0;</xsl:text></td>
-        <td><xsl:value-of select="service/@extrainfo" /><xsl:text>&#xA0;</xsl:text></td>
-      </tr>
-    </xsl:otherwise>
-
-  </xsl:choose>
+    </xsl:for-each>
+  </tbody>
 </xsl:template>
 <!-- ............................................................ -->
 
@@ -838,7 +773,6 @@
 <!-- ............................................................ -->
 <xsl:template match="osfingerprint">
 
-  <xsl:variable name="var_address" select="../../address/@addr" /> 
 
   <xsl:choose>
     <xsl:when test="count(../osmatch)=0">
@@ -863,14 +797,14 @@
         <li class="noprint">OS identified but the fingerprint was requested at scan time. 
           
         <xsl:element name="a">
-          <xsl:attribute name="href">javascript:toggle('osblock_<xsl:value-of select="$var_address"/>');</xsl:attribute>
+          <xsl:attribute name="href">javascript:toggle('osblock_<xsl:value-of select="generate-id()"/>');</xsl:attribute>
           <span class="noprint"><small> (click to expand)</small></span>
         </xsl:element>
         </li>
       </ul>
 
       <xsl:element name="div">
-        <xsl:attribute name="id">osblock_<xsl:value-of select="$var_address"/></xsl:attribute>
+        <xsl:attribute name="id">osblock_<xsl:value-of select="generate-id()"/></xsl:attribute>
         <xsl:attribute name="class">hidden</xsl:attribute>
 
         <table class="noprint" cellspacing="1">
@@ -1006,27 +940,15 @@
 <!-- ............................................................ -->
 
 <xsl:template match="trace">
-  <xsl:if test="@port">
-  <xsl:variable name="var_address" select="../address/@addr" /> 
- 
-
-  
- <xsl:element name="a">
-    <xsl:attribute name="href">javascript:toggle('trace_<xsl:value-of select="$var_address"/>');</xsl:attribute>
+  <a href="javascript:toggle('trace_{generate-id()}');">
     Traceroute Information <span class="noprint"><small> (click to expand)</small></span>
-  </xsl:element>
-
-  <xsl:element name="div">
-    <xsl:attribute name="id">trace_<xsl:value-of select="$var_address"/></xsl:attribute>
-    <xsl:attribute name="class">hidden</xsl:attribute>
-
-  
-    <xsl:choose>
-      <xsl:when test="@port">
-        <ul><li>Traceroute data generated using port <xsl:value-of select="@port" />/<xsl:value-of select="@proto" /></li></ul>
-      </xsl:when>
-    </xsl:choose>
-  
+  </a>
+  <div id="trace_{generate-id()}" class="hidden">
+    <xsl:if test="@port or @proto">
+      <ul><li>Traceroute data generated using <xsl:if test="@port">port <xsl:value-of select="@port"/></xsl:if>
+        <xsl:if test="@port and @proto">/</xsl:if><xsl:value-of select="@proto"/>
+      </li></ul>
+    </xsl:if>
     <table cellspacing="1">
       <tr class="head">
         <td>Hop</td>
@@ -1035,37 +957,22 @@
         <td>Host</td>
       </tr>
       <xsl:for-each select="hop">
-        <xsl:choose>
-            <xsl:when test="@rtt = '--'">
-              <tr class="filtered">
-                <td><xsl:value-of select="@ttl" /></td>
-                <td>--</td>
-                <td><xsl:value-of select="@ipaddr" /></td>
-                <td><xsl:value-of select="@host" /></td>
-              </tr>
-            </xsl:when>
-
-            <xsl:when test="@rtt > 0">
-              <tr class="open">
-                <td><xsl:value-of select="@ttl" /></td>
-                <td><xsl:value-of select="@rtt" /></td>
-                <td><xsl:value-of select="@ipaddr" /></td>
-                <td><xsl:value-of select="@host" /></td>
-              </tr>
-            </xsl:when>
-
-            <xsl:otherwise>
-              <tr class="closed">
-                <td><xsl:value-of select="@ttl" /></td>
-                <td></td><td></td><td></td>
-              </tr>
-            </xsl:otherwise>
-          </xsl:choose>
+        <tr>
+          <xsl:attribute name="class">
+            <xsl:choose>
+              <xsl:when test="@rtt = '--'">filtered</xsl:when>
+              <xsl:when test="@rtt >= 0">open</xsl:when>
+              <xsl:otherwise>closed</xsl:otherwise>
+            </xsl:choose>
+          </xsl:attribute>
+          <td><xsl:value-of select="@ttl"/></td>
+          <td><xsl:value-of select="@rtt"/></td>
+          <td><xsl:value-of select="@ipaddr"/></td>
+          <td><xsl:value-of select="@host"/></td>
+        </tr>
       </xsl:for-each>
     </table>
-  </xsl:element>
-
-  </xsl:if>
+  </div>
 </xsl:template>
 <!-- ............................................................ -->
 </xsl:stylesheet>
