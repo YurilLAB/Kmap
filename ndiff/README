@@ -13,6 +13,13 @@ To install the command in an active virtual environment, run
 
     python3 -m pip install ./ndiff
 
+The top-level build detects Ndiff when Python has setuptools and build.
+Use ./configure --without-ndiff to manage it separately with pip.
+For packagers, make install-ndiff DESTDIR=/staging prefix=/usr places the
+command, module and manual under /staging/usr. Pip cannot uninstall from a
+staging root, so make rejects staged uninstalls with Ndiff enabled. Use
+your packaging tool to remove staged files.
+
 Using the command
 
     ndiff before.xml after.xml

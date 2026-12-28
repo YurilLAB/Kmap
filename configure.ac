@@ -289,9 +289,9 @@ AC_ARG_WITH(ndiff, AC_HELP_STRING([--without-ndiff], [Skip installation of the N
 if $PY_BUILD_OK ; then : ;
 else
   if test "$with_ndiff" = "check" ; then
-    AC_MSG_WARN([Not building Ndiff because Python with setuptools was not found])
+    AC_MSG_WARN([Not building Ndiff because Python with setuptools and build was not found])
   elif test "$with_ndiff" = "yes"; then
-    AC_MSG_FAILURE([--with-ndiff requires Python with setuptools])
+    AC_MSG_FAILURE([--with-ndiff requires Python with setuptools and build])
   fi
   with_ndiff=no
 fi
@@ -325,12 +325,17 @@ ZEKMAPDIR=zekmap
 # Do they want Zekmap?
 AC_ARG_WITH(zekmap, AC_HELP_STRING([--without-zekmap], [Skip installation of the Zekmap graphical frontend]), [], [with_zekmap=check])
 
-if $PY_BUILD_OK ; then : ;
-else
+# The CLI-only distribution does not ship the graphical frontend.
+if test ! -f "$srcdir/$ZEKMAPDIR/pyproject.toml"; then
+  if test "$with_zekmap" = "yes"; then
+    AC_MSG_FAILURE([--with-zekmap requires the Zekmap sources in $ZEKMAPDIR/])
+  fi
+  with_zekmap=no
+elif ! $PY_BUILD_OK; then
   if test "$with_zekmap" = "check"; then
-    AC_MSG_WARN([Not building Zekmap because Python was not found])
+    AC_MSG_WARN([Not building Zekmap because Python with setuptools and build was not found])
   elif test "$with_zekmap" = "yes"; then
-    AC_MSG_FAILURE([--with-zekmap requires Python])
+    AC_MSG_FAILURE([--with-zekmap requires Python with setuptools and build])
   fi
   with_zekmap=no
 fi

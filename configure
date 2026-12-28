@@ -6900,12 +6900,12 @@ fi
 if $PY_BUILD_OK ; then : ;
 else
   if test "$with_ndiff" = "check" ; then
-    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: Not building Ndiff because Python with setuptools was not found" >&5
-printf "%s\n" "$as_me: WARNING: Not building Ndiff because Python with setuptools was not found" >&2;}
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: Not building Ndiff because Python with setuptools and build was not found" >&5
+printf "%s\n" "$as_me: WARNING: Not building Ndiff because Python with setuptools and build was not found" >&2;}
   elif test "$with_ndiff" = "yes"; then
     { { printf "%s\n" "$as_me:${as_lineno-$LINENO}: error: in \`$ac_pwd':" >&5
 printf "%s\n" "$as_me: error: in \`$ac_pwd':" >&2;}
-as_fn_error $? "--with-ndiff requires Python with setuptools
+as_fn_error $? "--with-ndiff requires Python with setuptools and build
 See \`config.log' for more details" "$LINENO" 5; }
   fi
   with_ndiff=no
@@ -6948,15 +6948,23 @@ else $as_nop
 fi
 
 
-if $PY_BUILD_OK ; then : ;
-else
+# The CLI-only distribution does not ship the graphical frontend.
+if test ! -f "$srcdir/$ZEKMAPDIR/pyproject.toml"; then
+  if test "$with_zekmap" = "yes"; then
+    { { printf "%s\n" "$as_me:${as_lineno-$LINENO}: error: in \`$ac_pwd':" >&5
+printf "%s\n" "$as_me: error: in \`$ac_pwd':" >&2;}
+as_fn_error $? "--with-zekmap requires the Zekmap sources in $ZEKMAPDIR/
+See \`config.log' for more details" "$LINENO" 5; }
+  fi
+  with_zekmap=no
+elif ! $PY_BUILD_OK; then
   if test "$with_zekmap" = "check"; then
-    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: Not building Zekmap because Python was not found" >&5
-printf "%s\n" "$as_me: WARNING: Not building Zekmap because Python was not found" >&2;}
+    { printf "%s\n" "$as_me:${as_lineno-$LINENO}: WARNING: Not building Zekmap because Python with setuptools and build was not found" >&5
+printf "%s\n" "$as_me: WARNING: Not building Zekmap because Python with setuptools and build was not found" >&2;}
   elif test "$with_zekmap" = "yes"; then
     { { printf "%s\n" "$as_me:${as_lineno-$LINENO}: error: in \`$ac_pwd':" >&5
 printf "%s\n" "$as_me: error: in \`$ac_pwd':" >&2;}
-as_fn_error $? "--with-zekmap requires Python
+as_fn_error $? "--with-zekmap requires Python with setuptools and build
 See \`config.log' for more details" "$LINENO" 5; }
   fi
   with_zekmap=no

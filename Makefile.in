@@ -418,9 +418,8 @@ install-zekmap: $(ZEKMAPDIR)/pyproject.toml
 # Create a symlink from xkmap to zekmap unconditionally.
 	ln -sf zekmap $(DESTDIR)$(bindir)/xkmap
 
-$(NDIFFDIR)/Version.py: $(ZEKMAPDIR)/zekmapCore/Version.py
-	cp $^ $@
-
+# Ndiff ships its own Python package version, including in CLI-only trees.
+.PHONY: build-ndiff check-ndiff install-ndiff uninstall-ndiff
 build-ndiff: $(NDIFFDIR)/pyproject.toml $(NDIFFDIR)/Version.py
 	$(PYTHON) -m build $(NDIFFDIR)/
 
@@ -428,9 +427,10 @@ build-nping: $(NPINGDIR)/Makefile build-nbase build-nsock build-netutil $(NPINGD
 	@cd $(NPINGDIR) && $(MAKE)
 
 install-ndiff:
-	mkdir -p $(DESTDIR)$(bindir) $(DESTDIR)$(mandir)/man1
-	$(PYTHON) -m pip install $(NDIFFDIR)/ $(if $(DESTDIR),--root "$(DESTDIR)")
-	$(INSTALL) -c -m 644 $(NDIFFDIR)/docs/ndiff.1 $(DESTDIR)$(mandir)/man1/
+	mkdir -p "$(DESTDIR)$(bindir)" "$(DESTDIR)$(mandir)/man1"
+# --root alone still lets pip uninstall the active interpreter's copy.
+	$(PYTHON) -m pip install $(NDIFFDIR)/ $(if $(DESTDIR),--ignore-installed --root "$(DESTDIR)" --prefix "$(prefix)")
+	$(INSTALL) -c -m 644 $(NDIFFDIR)/docs/ndiff.1 "$(DESTDIR)$(mandir)/man1/"
 
 NSE_FILES = scripts/script.db scripts/*.nse
 NSE_LIB_LUA_FILES = nselib/*.lua nselib/*.luadoc
@@ -461,7 +461,13 @@ uninstall-%: %/Makefile
 install: install-kmap $(INSTALLNSE) $(INSTALLZEKMAP) @NCAT_INSTALL@ $(INSTALLNDIFF) $(INSTALLNPING)
 	@echo "KMAP SUCCESSFULLY INSTALLED"
 
+# pip uninstall has no --root. Reject a staged uninstall before removing
+# any other components, even under parallel make.
+ifneq ($(and $(DESTDIR),$(UNINSTALLNDIFF)),)
+uninstall: uninstall-ndiff
+else
 uninstall: uninstall-kmap $(UNINSTALLZEKMAP) @NCAT_UNINSTALL@ $(UNINSTALLNDIFF) $(UNINSTALLNPING)
+endif
 
 uninstall-kmap:
 	rm -f $(DESTDIR)$(bindir)/$(TARGET)
@@ -479,8 +485,12 @@ uninstall-zekmap:
 	rm -f $(DESTDIR)$(bindir)/xkmap
 
 uninstall-ndiff:
+ifneq ($(DESTDIR),)
+	$(error pip cannot uninstall Ndiff under DESTDIR. Remove the staged package with your packaging tool)
+else
 	$(PYTHON) -m pip uninstall $(NDIFFDIR)
-	rm -f $(DESTDIR)$(mandir)/man1/ndiff.1
+	rm -f "$(mandir)/man1/ndiff.1"
+endif
 
 uninstall-ncat:
 	@cd $(NCATDIR) && $(MAKE) uninstall
