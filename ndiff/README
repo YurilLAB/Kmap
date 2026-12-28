@@ -62,7 +62,8 @@ Input and memory
 Ndiff matches records by their first sorted address and hostname. It needs
 at least one of these to compare a host. Missing states are shown as unknown
 with a warning. The reader ignores host hints and rejects misplaced
-containers. The comparison covers the fields listed at the top of this guide.
+containers. Summary counts are totaled by state. Each listed port is
+compared separately, even when its state also appears in the summary.
 
 Both input reports are kept in memory for sorting. Ndiff writes XML as it
 visits each record and prints aligned text one row at a time after computing

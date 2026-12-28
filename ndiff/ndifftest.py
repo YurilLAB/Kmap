@@ -874,10 +874,6 @@ def host_apply_diff(host, diff):
         host.os = diff.host_b.os[:]
 
     if diff.extraports_changed:
-        for state in list(host.extraports.keys()):
-            for port in list(host.ports.values()):
-                if port.state == state:
-                    del host.ports[port.spec]
         host.extraports = diff.host_b.extraports.copy()
 
     for port in diff.ports:
@@ -1049,6 +1045,53 @@ class file_io_test(unittest.TestCase):
                     if option == "--xml":
                         xml_diff = xml.dom.minidom.parseString(result.stdout)
                         self.assertEqual(len(xml_diff.getElementsByTagName(tag)), 1)
+
+    def test_explicit_port_alongside_summary(self):
+        def report(name):
+            summary = '<extraports state="closed" count="5"/>'
+            port = ('<port portid="2" protocol="tcp"><state state="closed"/>'
+                    f'<service name="{name}"/></port>') if name else ''
+            return self.host_document(f'<ports>{summary}{port}</ports>')
+
+        for before, after in [('ink', 'paper'), ('ink', ''), ('', 'paper')]:
+            self.first.write_bytes(report(before))
+            self.second.write_bytes(report(after))
+            for option in ('--text', '--xml', '--quiet'):
+                with self.subTest(before=before, after=after, option=option):
+                    result = self.compare(option)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    if option == '--quiet':
+                        self.assertFalse(result.stdout)
+                    else:
+                        for name in filter(None, (before, after)):
+                            self.assertIn(name.encode(), result.stdout)
+
+        self.first.write_bytes(self.second.read_bytes())
+        result = self.compare('--verbose', '--xml')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'paper', result.stdout)
+        self.first.write_bytes(b'<kmaprun/>')
+        result = self.compare('--xml')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b'paper', result.stdout)
+
+    def test_repeated_summary_state_totals(self):
+        def write(path, counts):
+            summary = ''.join(f'<extraports state="closed" count="{n}"/>' for n in counts)
+            path.write_bytes(self.host_document(f'<ports>{summary}</ports>'))
+
+        write(self.first, [2, 3])
+        write(self.second, [3])
+        result = self.compare('--text')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b'5 closed ports', result.stdout)
+        write(self.second, [5])
+        result = self.compare('--quiet')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        write(self.first, [5, -3])
+        result = self.compare('--quiet')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'assuming 0', result.stderr)
 
     def test_summary_order(self):
         a = '<extraports state="closed" count="30"/>'

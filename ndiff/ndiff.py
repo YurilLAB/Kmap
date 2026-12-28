@@ -242,17 +242,11 @@ class Host(_XMLModel):
                 writer.empty("hostname", name=hostname)
             writer.end("hostnames")
 
-        has_ports = bool(self.extraports)
-        if has_ports:
+        if self.extraports or self.ports:
             writer.start("ports")
             self.write_extraports(writer)
-        for port in sorted(self.ports.values()):
-            if not self.is_extraports(port.state):
-                if not has_ports:
-                    writer.start("ports")
-                    has_ports = True
+            for port in sorted(self.ports.values()):
                 port.write_xml(writer)
-        if has_ports:
             writer.end("ports")
 
         if self.os:
@@ -770,14 +764,9 @@ class HostDiff(_XMLModel):
             self.cost += sum(d.changed for d in self.script_result_diffs)
 
     def include_diff(self, diff):
-        # Don't include the diff if the states are only extraports. Include all
-        # diffs, even those with cost == 0, in verbose mode.
-        if self.host_a.is_extraports(diff.port_a.state) and \
-           self.host_b.is_extraports(diff.port_b.state):
-            return False
-        elif verbose:
-            return True
-        return diff.cost > 0
+        # Summaries count omitted ports. They never replace a listed record
+        # with the same state (which can also carry service and script data).
+        return verbose or diff.cost > 0
 
     def print_text(self, f=sys.stdout):
         host_a = self.host_a
@@ -975,9 +964,9 @@ class PortDiff(_XMLModel):
         # A missing entry and an explicit state of "unknown" have the same
         # display string. Decide which sides exist before formatting them.
         if a.spec != b.spec or a.state != b.state:
-            if not host_a.is_extraports(a.state):
+            if a.state is not None:
                 table.append(["-"] + a.table_columns())
-            if not host_b.is_extraports(b.state):
+            if b.state is not None:
                 table.append(["+"] + b.table_columns())
         elif a.service != b.service:
             old, new = a.table_columns(), b.table_columns()
@@ -991,10 +980,8 @@ class PortDiff(_XMLModel):
                             text = repr(value) if value is not None else "<absent>"
                             table.append_raw(f"{mark}|_ {field}: {text}")
             else:
-                if not host_a.is_extraports(a.state):
-                    table.append(["-"] + old)
-                if not host_b.is_extraports(b.state):
-                    table.append(["+"] + new)
+                table.append(["-"] + old)
+                table.append(["+"] + new)
         elif verbose or self.script_result_diffs:
             table.append([" "] + a.table_columns())
 
@@ -1306,10 +1293,6 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
                     'attribute; assuming "unknown".' % (
                         name, self.current_host.format_name()))
             state = "unknown"
-        if state in self.current_host.extraports:
-            warn('Duplicate extraports state "%s" in host %s.' % (
-                state, self.current_host.format_name()))
-
         count = attrs.get("count")
         if count is None:
             warn('%s element of host %s is missing the "count" '
@@ -1319,12 +1302,15 @@ class KmapContentHandler(xml.sax.handler.ContentHandler):
         else:
             try:
                 count = int(count)
+                if count < 0:
+                    raise ValueError
             except ValueError:
                 warn("Can't convert extraports count \"%s\" "
-                        "to an integer in host %s; assuming 0." % (
+                        "to a nonnegative integer in host %s; assuming 0." % (
                             attrs["count"], self.current_host.format_name()))
                 count = 0
-        self.current_host.extraports[state] = count
+        totals = self.current_host.extraports
+        totals[state] = totals.get(state, 0) + count
 
     def _start_port(self, name, attrs):
         portid_str = attrs.get("portid")
